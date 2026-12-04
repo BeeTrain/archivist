@@ -21,7 +21,7 @@ export const MEM0_CLOUD_URL = "https://api.mem0.ai";
 export const isMem0Cloud = (address: string): boolean => {
   if (!address.trim()) return true;
   try {
-    const host = new URL(address.trim()).hostname;
+    const host = new URL(address.trim()).hostname.toLowerCase().replace(/\.+$/, "");
     return host === "mem0.ai" || host.endsWith(".mem0.ai");
   } catch {
     return false;

@@ -83,6 +83,18 @@ describe("choosing the memory", () => {
     expect(choose({ memory: "mem0", apiKey: "k-1" })).toMatchObject({ kind: "mem0", allowed: false });
   });
 
+  it.each(["https://api.mem0.ai.", "HTTPS://API.MEM0.AI:443/", "https://eu.api.mem0.ai./v1"])("holds a project back from the cloud written as %j until the list has it", (url) => {
+    expect(choose({ memory: "mem0", url }, { envKey: "k-env" })).toMatchObject({ kind: "mem0", cloud: true, key: "k-env", allowed: false });
+    expect(choose({ memory: "mem0", url, cloudProjects: [project] }, { envKey: "k-env" })).toMatchObject({ kind: "mem0", cloud: true, allowed: true });
+  });
+
+  it("reads MEM0_API_KEY for the cloud written with a trailing dot", async () => {
+    const asked: string[] = [];
+    const lookup = { openVikingServer: async () => undefined, cloudKey: async () => (asked.push("MEM0_API_KEY"), "k-env"), project: async () => project };
+    expect((await placeMemory(options({ memory: "mem0", url: "https://api.mem0.ai." }), lookup)).choice).toMatchObject({ cloud: true, key: "k-env", allowed: false });
+    expect(asked).toEqual(["MEM0_API_KEY"]);
+  });
+
   it("takes an own server for any other address, for every project, and never gives it MEM0_API_KEY", () => {
     expect(choose({ memory: "mem0", url: "http://localhost:8888" }, { envKey: "k-env" })).toEqual({ kind: "mem0", base: "http://localhost:8888", cloud: false, key: undefined, allowed: true });
   });
