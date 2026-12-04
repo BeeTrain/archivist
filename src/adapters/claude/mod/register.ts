@@ -195,6 +195,13 @@ async function saveSegment($: any): Promise<void> {
   if (seg) await $.store.set(segKey(seg), { root, seg } satisfies StoredSegment)
 }
 
+async function dropSegment($: any): Promise<void> {
+  idle?.cancel()
+  idle = undefined
+  if (seg) await $.store.delete(segKey(seg))
+  seg = undefined
+}
+
 async function readMessages($: any): Promise<Message[]> {
   const list = (await $.session.messages()) as any[]
   return list.map((m) => ({
@@ -535,6 +542,11 @@ export function register(on: On, options: PluginOptions): void {
       ownTurns.add(e.turnId)
       return next(e)
     }
+    cfg = await loadConfig(makeIo($, root))
+    if (!cfg.enabled) {
+      await dropSegment($)
+      return next(e)
+    }
     idle?.cancel()
     idle = undefined
     seg ??= newSegment()
@@ -578,11 +590,12 @@ export function register(on: On, options: PluginOptions): void {
     const r = await next(e)
     if (e.agentId !== undefined || ownTurns.has(e.turnId)) return r
     if (seg) {
-      seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage(e.usage)) })
-      if (e.answer) seg.answers.push(truncate(e.answer, 2000))
-      await saveSegment($)
       const config = (cfg = await loadConfig(makeIo($, root)))
-      if (config.enabled) {
+      if (!config.enabled) await dropSegment($)
+      else {
+        seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage(e.usage)) })
+        if (e.answer) seg.answers.push(truncate(e.answer, 2000))
+        await saveSegment($)
         idle?.cancel()
         idle = $.clock.after(config.analyzer.idleSeconds * 1000, async () => {
           idle = undefined

@@ -1,4 +1,5 @@
 // A compact text of the task for the cheap model, when the full-context reflect is not available.
+import { mentionsExcluded } from "../core/capture.js";
 import { truncate } from "../core/text.js";
 import type { Message, Segment } from "../core/types.js";
 
@@ -9,14 +10,23 @@ const toolLine = (t: { tool: string; input: Record<string, unknown>; isError?: b
   return `  · ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
 };
 
+const touchesExcluded = (input: Record<string, unknown>, excluded: string[], root: string): boolean =>
+  [input.file_path, input.notebook_path, input.command, input.pattern, input.path]
+    .filter((v): v is string => typeof v === "string")
+    .some((v) => mentionsExcluded(v, excluded, root));
+
 /** From the session's messages, starting at the task's first prompt. */
-export const digestFromMessages = (messages: Message[], maxChars = 40_000): string => {
+export const digestFromMessages = (
+  messages: Message[],
+  maxChars = 40_000,
+  privacy: { excluded: string[]; root: string } = { excluded: [], root: "" },
+): string => {
   const out: string[] = [];
   for (const m of messages) {
     if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
       if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) out.push(toolLine(t));
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");

@@ -1828,6 +1828,12 @@ var withLine = (lines, line, at, max = LOG_LINES) => [...lines ?? [], `${at.toIS
 var shouldRecount = (kind) => kind !== "event";
 var countsText = (entries, queued) => entries || queued ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}` : void 0;
 
+// src/core/capture.ts
+var mentionsExcluded = (line, excluded, root2) => line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
+  const path = word.replace(root2 + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+  return path && isExcluded(path, excluded);
+});
+
 // src/analyzer/digest.ts
 var toolLine = (t) => {
   const i = t.input;
@@ -1835,13 +1841,14 @@ var toolLine = (t) => {
   const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
   return `  \xB7 ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
 };
-var digestFromMessages = (messages, maxChars = 4e4) => {
+var touchesExcluded = (input, excluded, root2) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root2));
+var digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
   const out = [];
   for (const m of messages) {
     if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
       if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) out.push(toolLine(t));
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");
@@ -2089,7 +2096,7 @@ var signalsText = (s) => {
   if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}\xD7${r.times}`).join(", ")}`);
   for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` \u2192 ${f.error}` : ""}`);
   for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
   if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
   return lines.join("\n");
 };
@@ -2169,7 +2176,8 @@ var analyzeSegment = async (args) => {
       notesKind = "reflection";
     } else if (!r.ok) error = `reflect: ${r.reason}`;
   }
-  if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg2.prompts[0])) : digestFromSegment(seg2);
+  if (!notes)
+    notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg2.prompts[0]), void 0, { excluded: config.privacy.excludePaths, root: io.root }) : digestFromSegment(seg2);
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 4e4) notes = `${notes.slice(0, 16e3)}
 \u2026
@@ -2421,6 +2429,12 @@ function makeLlm($, config) {
 }
 async function saveSegment($) {
   if (seg) await $.store.set(segKey(seg), { root, seg });
+}
+async function dropSegment($) {
+  idle?.cancel();
+  idle = void 0;
+  if (seg) await $.store.delete(segKey(seg));
+  seg = void 0;
 }
 async function readMessages($) {
   const list = await $.session.messages();
@@ -2722,6 +2736,11 @@ function register(on, options) {
       ownTurns.add(e.turnId);
       return next(e);
     }
+    cfg = await loadConfig(makeIo($, root));
+    if (!cfg.enabled) {
+      await dropSegment($);
+      return next(e);
+    }
     idle?.cancel();
     idle = void 0;
     seg ??= newSegment();
@@ -2761,11 +2780,12 @@ function register(on, options) {
     const r = await next(e);
     if (e.agentId !== void 0 || ownTurns.has(e.turnId)) return r;
     if (seg) {
-      seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage2(e.usage)) });
-      if (e.answer) seg.answers.push(truncate(e.answer, 2e3));
-      await saveSegment($);
       const config = cfg = await loadConfig(makeIo($, root));
-      if (config.enabled) {
+      if (!config.enabled) await dropSegment($);
+      else {
+        seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage2(e.usage)) });
+        if (e.answer) seg.answers.push(truncate(e.answer, 2e3));
+        await saveSegment($);
         idle?.cancel();
         idle = $.clock.after(config.analyzer.idleSeconds * 1e3, async () => {
           idle = void 0;

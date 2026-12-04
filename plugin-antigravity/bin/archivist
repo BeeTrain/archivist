@@ -1282,11 +1282,30 @@ var init_review = __esm({
   }
 });
 
+// src/core/capture.ts
+var mentionsExcluded, safeText;
+var init_capture = __esm({
+  "src/core/capture.ts"() {
+    "use strict";
+    init_privacy();
+    mentionsExcluded = (line, excluded, root) => line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
+      const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+      return path && isExcluded(path, excluded);
+    });
+    safeText = (value, excluded, root, max = 6e3) => {
+      if (typeof value !== "string") return "";
+      const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
+      return redact(lines.join("\n")).text.slice(0, max);
+    };
+  }
+});
+
 // src/analyzer/digest.ts
-var toolLine, digestFromMessages, digestFromSegment, sliceTask;
+var toolLine, touchesExcluded, digestFromMessages, digestFromSegment, sliceTask;
 var init_digest = __esm({
   "src/analyzer/digest.ts"() {
     "use strict";
+    init_capture();
     init_text();
     toolLine = (t) => {
       const i = t.input;
@@ -1294,13 +1313,14 @@ var init_digest = __esm({
       const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
       return `  \xB7 ${t.tool}(${truncate(target2.replace(/\s+/g, " "), 160)})${err}`;
     };
-    digestFromMessages = (messages, maxChars = 4e4) => {
+    touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
+    digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
       const out = [];
       for (const m of messages) {
         if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
         if (m.role === "assistant") {
           if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-          for (const t of m.toolUses ?? []) out.push(toolLine(t));
+          for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
         }
       }
       let text = out.join("\n");
@@ -1504,6 +1524,7 @@ var EDIT_TOOLS, LOOK_TOOLS, LOOK_COMMAND, CORRECTION, lastStep2, head, computeSi
 var init_signals = __esm({
   "src/analyzer/signals.ts"() {
     "use strict";
+    init_privacy();
     init_types();
     EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
     LOOK_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep", "Glob", "LS"]);
@@ -1564,7 +1585,7 @@ var init_signals = __esm({
       if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}\xD7${r.times}`).join(", ")}`);
       for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` \u2192 ${f.error}` : ""}`);
       for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-      for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+      for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
       if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
       return lines.join("\n");
     };
@@ -1667,7 +1688,8 @@ var init_pipeline = __esm({
           notesKind = "reflection";
         } else if (!r.ok) error = `reflect: ${r.reason}`;
       }
-      if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+      if (!notes)
+        notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), void 0, { excluded: config.privacy.excludePaths, root: io.root }) : digestFromSegment(seg);
       notes = redact(notes).text;
       if (args.reviewOnly && notes.length > 4e4) notes = `${notes.slice(0, 16e3)}
 \u2026
@@ -1765,23 +1787,6 @@ ${notes.slice(-24e3)}`;
         });
         return { kind: "done", report: report2, reportPath, usage };
       });
-    };
-  }
-});
-
-// src/core/capture.ts
-var safeText;
-var init_capture = __esm({
-  "src/core/capture.ts"() {
-    "use strict";
-    init_privacy();
-    safeText = (value, excluded, root, max = 6e3) => {
-      if (typeof value !== "string") return "";
-      const lines = value.slice(0, 6e4).split("\n").filter((line) => !line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-        const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-        return path && isExcluded(path, excluded);
-      }));
-      return redact(lines.join("\n")).text.slice(0, max);
     };
   }
 });
@@ -2783,12 +2788,12 @@ refresh();
     startPanel = async (io) => {
       const token = randomBytes3(24).toString("hex");
       const prefix = `/${token}/`;
-      const hash3 = createHash3("sha256").update(script).digest("base64");
+      const hash2 = createHash3("sha256").update(script).digest("base64");
       const server = createServer(async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("X-Content-Type-Options", "nosniff");
-        res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'sha256-${hash3}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+        res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'sha256-${hash2}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
         if (req.method !== "GET") {
           res.writeHead(405).end();
           return;
@@ -3173,18 +3178,19 @@ init_privacy();
 init_render();
 init_usage();
 init_queue();
-import { createHash as createHash2 } from "node:crypto";
 import { mkdir as mkdir4, open, readdir as readdir2, readFile as readFile4 } from "node:fs/promises";
 import { join as join5 } from "node:path";
 
 // src/adapters/antigravity/registry.ts
 import { existsSync as existsSync3 } from "node:fs";
 import { mkdir as mkdir3, readFile as readFile3, rename as rename2, writeFile as writeFile3 } from "node:fs/promises";
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join4, resolve as resolve2 } from "node:path";
 var MAX_PROJECTS = 30;
 var MAX_CONVERSATIONS = 200;
+var HASHED = /^[a-f0-9]{32}$/;
+var hashId = (s) => createHash2("sha256").update(s).digest("hex").slice(0, 32);
 var registryPath = () => process.env.ARCHIVIST_ANTIGRAVITY_STATE || join4(homedir(), ".gemini", "antigravity", "archivist-state.json");
 var emptyRegistry = () => ({ v: 1, projects: [], conversations: {} });
 var readRegistry = async () => {
@@ -3195,7 +3201,7 @@ var readRegistry = async () => {
       v: 1,
       ...typeof parsed.lastRoot === "string" ? { lastRoot: parsed.lastRoot } : {},
       projects: Array.isArray(parsed.projects) ? parsed.projects.filter((p) => Boolean(p && typeof p.root === "string")) : [],
-      conversations: parsed.conversations && typeof parsed.conversations === "object" ? parsed.conversations : {}
+      conversations: parsed.conversations && typeof parsed.conversations === "object" ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id]) => HASHED.test(id))) : {}
     };
   } catch {
     return emptyRegistry();
@@ -3218,7 +3224,7 @@ var registerWorkspace = async (root, conversationId) => {
     ...reg.projects.filter((p) => p.root !== abs && existsSync3(p.root))
   ].slice(0, MAX_PROJECTS);
   if (conversationId && conversationId.trim()) {
-    reg.conversations[conversationId] = { root: abs, updatedAt: now2 };
+    reg.conversations[hashId(conversationId)] = { root: abs, updatedAt: now2 };
     const entries = Object.entries(reg.conversations).sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt));
     reg.conversations = Object.fromEntries(entries.slice(0, MAX_CONVERSATIONS));
   }
@@ -3229,7 +3235,6 @@ var registerWorkspace = async (root, conversationId) => {
 
 // src/adapters/antigravity/hooks.ts
 var EVENTS = /* @__PURE__ */ new Set(["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]);
-var hash2 = (s) => createHash2("sha256").update(s).digest("hex").slice(0, 32);
 var resolveHookRoot = (input) => {
   const workspaces = Array.isArray(input.workspacePaths) ? input.workspacePaths : [];
   const first = workspaces.find((p) => typeof p === "string" && p.trim().length > 0);
@@ -3255,10 +3260,10 @@ var capture = (input, excluded, root = "", at = (/* @__PURE__ */ new Date()).toI
   return {
     v: 1,
     event: eventName,
-    session: hash2(convId),
+    session: hashId(convId),
     ...typeof input.stepIdx === "number" ? { step: input.stepIdx } : {},
     ...typeof toolCall.name === "string" ? { tool: toolCall.name.slice(0, 200) } : {},
-    ...typeof toolCall.id === "string" ? { call: hash2(toolCall.id) } : {},
+    ...typeof toolCall.id === "string" ? { call: hashId(toolCall.id) } : {},
     ...eventName === "PostToolUse" ? { ok: !(typeof input.error === "string" && input.error.trim()) } : {},
     at,
     fields: Object.keys(input).sort().slice(0, 50),
@@ -3269,10 +3274,9 @@ var handleHook = async (input) => {
   if (process.env.ARCHIVIST_CHILD) return {};
   const root = resolveHookRoot(input);
   if (!root) return {};
-  const convId = typeof input.conversationId === "string" ? input.conversationId : void 0;
-  await registerWorkspace(root, convId);
   const io = nodeIo(root, "antigravity");
   const config = await loadConfig(io);
+  await registerWorkspace(root, config.enabled && typeof input.conversationId === "string" ? input.conversationId : void 0);
   if (!config.enabled) return {};
   const event = capture(input, config.privacy.excludePaths, root);
   if (!event) return {};
@@ -3280,7 +3284,7 @@ var handleHook = async (input) => {
   const dir = join5(io.root, BASE, "events", event.session);
   await mkdir4(dir, { recursive: true, mode: 448 });
   const identity = event.call ? `${event.event}:${event.call}` : event.step !== void 0 ? `${event.event}:${event.step}` : `${event.event}:${event.at}`;
-  const file = await open(join5(dir, `${hash2(identity)}.json`), "wx", 384).catch((e) => {
+  const file = await open(join5(dir, `${hashId(identity)}.json`), "wx", 384).catch((e) => {
     if (e.code !== "EEXIST") throw e;
     return void 0;
   });

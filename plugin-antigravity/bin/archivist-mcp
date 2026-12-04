@@ -994,6 +994,17 @@ var expireProposals = async (io, config, now) => {
   return gone;
 };
 
+// src/core/capture.ts
+var mentionsExcluded = (line, excluded, root) => line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
+  const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+  return path && isExcluded(path, excluded);
+});
+var safeText = (value, excluded, root, max = 6e3) => {
+  if (typeof value !== "string") return "";
+  const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
+  return redact(lines.join("\n")).text.slice(0, max);
+};
+
 // src/analyzer/digest.ts
 var toolLine = (t) => {
   const i = t.input;
@@ -1001,13 +1012,14 @@ var toolLine = (t) => {
   const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
   return `  \xB7 ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
 };
-var digestFromMessages = (messages, maxChars = 4e4) => {
+var touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
+var digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
   const out = [];
   for (const m of messages) {
     if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
       if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) out.push(toolLine(t));
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");
@@ -1243,7 +1255,7 @@ var signalsText = (s) => {
   if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}\xD7${r.times}`).join(", ")}`);
   for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` \u2192 ${f.error}` : ""}`);
   for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
   if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
   return lines.join("\n");
 };
@@ -1323,7 +1335,8 @@ var analyzeSegment = async (args) => {
       notesKind = "reflection";
     } else if (!r.ok) error = `reflect: ${r.reason}`;
   }
-  if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+  if (!notes)
+    notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), void 0, { excluded: config.privacy.excludePaths, root: io.root }) : digestFromSegment(seg);
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 4e4) notes = `${notes.slice(0, 16e3)}
 \u2026
@@ -1421,16 +1434,6 @@ ${notes.slice(-24e3)}`;
     });
     return { kind: "done", report, reportPath, usage };
   });
-};
-
-// src/core/capture.ts
-var safeText = (value, excluded, root, max = 6e3) => {
-  if (typeof value !== "string") return "";
-  const lines = value.slice(0, 6e4).split("\n").filter((line) => !line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-    const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-    return path && isExcluded(path, excluded);
-  }));
-  return redact(lines.join("\n")).text.slice(0, max);
 };
 
 // src/adapters/antigravity/llm.ts
@@ -1782,11 +1785,13 @@ var runWorker = async (root, llm, opts) => {
 // src/adapters/antigravity/registry.ts
 import { existsSync as existsSync3 } from "node:fs";
 import { mkdir as mkdir3, readFile as readFile3, rename as rename2, writeFile as writeFile3 } from "node:fs/promises";
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join4, resolve as resolve2 } from "node:path";
 var MAX_PROJECTS = 30;
 var MAX_CONVERSATIONS = 200;
+var HASHED = /^[a-f0-9]{32}$/;
+var hashId = (s) => createHash2("sha256").update(s).digest("hex").slice(0, 32);
 var registryPath = () => process.env.ARCHIVIST_ANTIGRAVITY_STATE || join4(homedir(), ".gemini", "antigravity", "archivist-state.json");
 var emptyRegistry = () => ({ v: 1, projects: [], conversations: {} });
 var readRegistry = async () => {
@@ -1797,7 +1802,7 @@ var readRegistry = async () => {
       v: 1,
       ...typeof parsed.lastRoot === "string" ? { lastRoot: parsed.lastRoot } : {},
       projects: Array.isArray(parsed.projects) ? parsed.projects.filter((p) => Boolean(p && typeof p.root === "string")) : [],
-      conversations: parsed.conversations && typeof parsed.conversations === "object" ? parsed.conversations : {}
+      conversations: parsed.conversations && typeof parsed.conversations === "object" ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id]) => HASHED.test(id))) : {}
     };
   } catch {
     return emptyRegistry();
@@ -1820,7 +1825,7 @@ var registerWorkspace = async (root, conversationId) => {
     ...reg.projects.filter((p) => p.root !== abs && existsSync3(p.root))
   ].slice(0, MAX_PROJECTS);
   if (conversationId && conversationId.trim()) {
-    reg.conversations[conversationId] = { root: abs, updatedAt: now };
+    reg.conversations[hashId(conversationId)] = { root: abs, updatedAt: now };
     const entries = Object.entries(reg.conversations).sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt));
     reg.conversations = Object.fromEntries(entries.slice(0, MAX_CONVERSATIONS));
   }
@@ -1838,10 +1843,8 @@ var resolveActiveWorkspace = async (opts) => {
       return { root: abs, projects: merged };
     }
   }
-  if (opts.conversationId && reg.conversations[opts.conversationId]) {
-    const mapped = reg.conversations[opts.conversationId].root;
-    if (existsSync3(mapped)) return { root: mapped, projects };
-  }
+  const mapped = opts.conversationId ? reg.conversations[hashId(opts.conversationId)]?.root : void 0;
+  if (mapped && existsSync3(mapped)) return { root: mapped, projects };
   if (reg.lastRoot && existsSync3(reg.lastRoot)) {
     return { root: reg.lastRoot, projects };
   }
@@ -1849,7 +1852,7 @@ var resolveActiveWorkspace = async (opts) => {
 };
 
 // src/adapters/antigravity/sidecar-api.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 import { existsSync as existsSync4 } from "node:fs";
 import { basename, resolve as resolve3 } from "node:path";
 
@@ -2017,7 +2020,7 @@ var collectionStats = async (root) => {
 };
 
 // src/adapters/antigravity/sidecar-api.ts
-var fingerprint = (proposal) => createHash2("sha256").update(JSON.stringify(proposal.op)).digest("hex");
+var fingerprint = (proposal) => createHash3("sha256").update(JSON.stringify(proposal.op)).digest("hex");
 var proposalView = (proposal, entries) => {
   const op = proposal.op;
   const existing = "id" in op ? entries.get(op.id) : void 0;

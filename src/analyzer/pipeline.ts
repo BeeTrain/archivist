@@ -128,7 +128,10 @@ export const analyzeSegment = async (args: {
       notesKind = "reflection";
     } else if (!r.ok) error = `reflect: ${r.reason}`;
   }
-  if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+  if (!notes)
+    notes = args.messages
+      ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), undefined, { excluded: config.privacy.excludePaths, root: io.root })
+      : digestFromSegment(seg);
   // Whatever the task touched may hold secrets: they never reach the curator, so never an entry.
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 40000) notes = `${notes.slice(0, 16000)}\n…\n${notes.slice(-24000)}`;
