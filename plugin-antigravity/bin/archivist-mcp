@@ -117,6 +117,13 @@ var rawNodeIo = (root) => ({
       return [];
     }
   },
+  async entries(dir) {
+    try {
+      return (await readdir(join(root, dir), { withFileTypes: true })).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
+    } catch {
+      return [];
+    }
+  },
   async remove(p) {
     await rm(join(root, p), { force: true });
   },
@@ -161,6 +168,153 @@ var findRoot = (start) => {
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir as mkdir2, readFile as readFile2, rename, utimes } from "node:fs/promises";
 import { join as join3 } from "node:path";
+
+// src/core/text.ts
+var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
+var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
+var jaccard = (a, b) => {
+  const A = new Set(tokens(a));
+  const B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size + B.size - inter);
+};
+var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
+var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
+var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
+var stemSet = (s) => new Set(searchTokens(s));
+var stemSimilarity = (a, b) => {
+  const A = stemSet(a);
+  const B = stemSet(b);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
+};
+var coverage = (text, source) => {
+  const A = stemSet(text);
+  const B = stemSet(source);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size || 1);
+};
+var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
+var ticketRef = (s) => {
+  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
+  return void 0;
+};
+var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
+var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
+  const docTokens = docs.map(searchTokens);
+  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+  const q = [...new Set(searchTokens(query))];
+  return docTokens.map((d, index) => {
+    const tf = /* @__PURE__ */ new Map();
+    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score = 0;
+    for (const t of q) {
+      const f = tf.get(t);
+      if (!f) continue;
+      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
+      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
+    }
+    return { index, score };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
+};
+var globToRegExp = (glob) => {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        re += ".*";
+        i++;
+        if (glob[i + 1] === "/") i++;
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+};
+
+// src/core/privacy.ts
+var MASK = "[redacted]";
+var SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
+];
+var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
+var redact = (text) => {
+  let count = 0;
+  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
+    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
+    count++;
+    return `${name}${sep}${q}${MASK}${q}`;
+  });
+  for (const re of SECRETS) {
+    out = out.replace(re, (m) => {
+      count++;
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
+    });
+  }
+  return { text: out, count };
+};
+var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
+
+// src/core/docs.ts
+var PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
+var DOCS_DIR = "docs";
+var SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
+var DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
+var isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
+var byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+var readOrSkip = (io, path) => io.read(path).catch(() => void 0);
+var readProjectDocs = async (io, excluded) => {
+  const out = [];
+  let total = 0;
+  for (const path of PROJECT_DOCS) {
+    if (isExcluded(path, excluded)) continue;
+    const text = (await readOrSkip(io, path))?.slice(0, DOCS_LIMITS.fileChars);
+    if (!text) continue;
+    out.push(text);
+    total += text.length;
+  }
+  const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
+  const folders = [{ dir: DOCS_DIR, depth: 1 }];
+  let listings = 0;
+  let reads = 0;
+  for (let next = folders.shift(); next; next = folders.shift()) {
+    if (isExcluded(next.dir, wholeFolders)) continue;
+    if (listings++ >= DOCS_LIMITS.listings) break;
+    const entries = (await io.entries(next.dir).catch(() => [])).sort(byName);
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const path = joinPath(next.dir, entry.name);
+      if (entry.dir) {
+        if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
+        continue;
+      }
+      if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
+      if (reads++ >= DOCS_LIMITS.reads) return out;
+      const text = await readOrSkip(io, path);
+      if (!text || text.length > DOCS_LIMITS.fileChars) continue;
+      if (total + text.length > DOCS_LIMITS.totalChars) return out;
+      out.push(text);
+      total += text.length;
+    }
+  }
+  return out;
+};
 
 // src/core/ledger.ts
 var parseLedger = (text) => {
@@ -242,76 +396,6 @@ var withLock = async (io, fn, waitMs = WAIT_MS) => {
   } finally {
     await m.release(LOCK);
   }
-};
-
-// src/core/text.ts
-var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
-var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
-var jaccard = (a, b) => {
-  const A = new Set(tokens(a));
-  const B = new Set(tokens(b));
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size + B.size - inter);
-};
-var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
-var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
-var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
-var stemSet = (s) => new Set(searchTokens(s));
-var stemSimilarity = (a, b) => {
-  const A = stemSet(a);
-  const B = stemSet(b);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
-};
-var coverage = (text, source) => {
-  const A = stemSet(text);
-  const B = stemSet(source);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size || 1);
-};
-var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
-var ticketRef = (s) => {
-  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
-  return void 0;
-};
-var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
-var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
-  const docTokens = docs.map(searchTokens);
-  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
-  const q = [...new Set(searchTokens(query))];
-  return docTokens.map((d, index) => {
-    const tf = /* @__PURE__ */ new Map();
-    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
-    let score = 0;
-    for (const t of q) {
-      const f = tf.get(t);
-      if (!f) continue;
-      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
-      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
-    }
-    return { index, score };
-  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
-};
-var globToRegExp = (glob) => {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i++;
-        if (glob[i + 1] === "/") i++;
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`);
 };
 
 // src/core/usage.ts
@@ -548,38 +632,6 @@ var renderAll = async (io, entries, config) => {
 
 // src/core/memory.ts
 var messageOf = (err) => err instanceof Error ? err.message : String(err);
-
-// src/core/privacy.ts
-var MASK = "[redacted]";
-var SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
-];
-var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
-var redact = (text) => {
-  let count = 0;
-  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
-    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
-    count++;
-    return `${name}${sep}${q}${MASK}${q}`;
-  });
-  for (const re of SECRETS) {
-    out = out.replace(re, (m) => {
-      count++;
-      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
-    });
-  }
-  return { text: out, count };
-};
-var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
 
 // src/core/memory-search.ts
 var QUERY_PROMPT_CHARS = 200;
@@ -1249,7 +1301,6 @@ var signalsText = (s) => {
 };
 
 // src/analyzer/pipeline.ts
-var DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 var TOP_K = 15;
 var toUsage = (u) => addUsage(emptyUsage(), u ?? {});
 var CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -1268,15 +1319,6 @@ var pickCandidates = (entries, seg, edits, k2 = TOP_K) => {
   return out;
 };
 var alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
-var readDocs = async (io, excluded) => {
-  const out = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 5e4));
-  }
-  return out;
-};
 var analyzeSegment = async (args) => {
   const { io, llm, config, segment: seg, now } = args;
   const ts = now.toISOString();
@@ -1355,7 +1397,7 @@ ${notes.slice(-24e3)}`;
       entries: state2.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs: await readProjectDocs(io, config.privacy.excludePaths),
       now: ts,
       src,
       skipped: await loadSkipped(io),
@@ -2043,14 +2085,6 @@ var proposalView = (proposal, entries) => {
     reason: proposal.reason?.replace(/^(?:codex|opencode|antigravity|adapter): review required$/i, "\u041E\u0436\u0438\u0434\u0430\u0435\u0442 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438").replaceAll("evidence file not found:", "\u041D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0430\u044E\u0449\u0438\u0439 \u0444\u0430\u0439\u043B:") ?? null
   };
 };
-var readDocs2 = async (io) => {
-  const out = [];
-  for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md"]) {
-    const t = await io.read(p);
-    if (t) out.push(t);
-  }
-  return out;
-};
 var uiSnapshot = async (opts) => {
   const resolved = await resolveActiveWorkspace({ root: opts.root, conversationId: opts.conversationId });
   const projects = resolved.projects.map((p) => ({ root: p.root, name: basename(p.root) || p.root, updatedAt: p.updatedAt }));
@@ -2151,7 +2185,7 @@ var uiInit = async (rootInput) => {
       entries: state.entries,
       io,
       config,
-      docs: await readDocs2(io),
+      docs: await readProjectDocs(io, config.privacy.excludePaths),
       now: (/* @__PURE__ */ new Date()).toISOString(),
       source: "init"
     });

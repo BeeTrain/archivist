@@ -247,6 +247,19 @@ describe("reading memory for the curator", () => {
     expect(r.report.applied.map((o) => o.title)).toEqual(["Unit tests"]);
   });
 
+  it("leaves out what docs/ already says, unless privacy excludes that file", async () => {
+    const op = { op: "add", type: "command", title: "Unit tests", content: "`npm run test:unit`, not `npm test`", confidence: 0.95 };
+    const docs = { "docs/guide/testing.md": "# Testing\n\nRun `npm run test:unit`, not `npm test`: the plain script is the e2e suite.\n" };
+    const read = await analyzeSegment({ io: memoryIo(docs), llm: replying(op), config: config(), segment: task, messages, memory: unrelated, now });
+    if (read.kind !== "done") throw new Error("expected a report");
+    expect(read.report.applied).toEqual([]);
+    expect(read.report.rejected).toMatchObject([{ reason: "already in project docs" }]);
+    const hidden = { ...config(), privacy: { excludePaths: ["docs/guide/**"] } };
+    const skipped = await analyzeSegment({ io: memoryIo(docs), llm: replying(op), config: hidden, segment: task, messages, memory: unrelated, now });
+    if (skipped.kind !== "done") throw new Error("expected a report");
+    expect(skipped.report.applied.map((o) => o.title)).toEqual(["Unit tests"]);
+  });
+
   it("applies a change that only rewords an entry the curator was shown", async () => {
     const io = memoryIo();
     await appendLedger(io, [{ v: 1, ts: "2026-10-01T00:00:00.000Z", op: "add", entry: entry({ id: "gk-1", type: "gotcha", title: "Export of orders", content: "Stream the orders file, it exceeds a gigabyte" }) }]);

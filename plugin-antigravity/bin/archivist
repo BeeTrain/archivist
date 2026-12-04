@@ -92,6 +92,13 @@ var init_node_io = __esm({
           return [];
         }
       },
+      async entries(dir) {
+        try {
+          return (await readdir(join(root, dir), { withFileTypes: true })).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
+        } catch {
+          return [];
+        }
+      },
       async remove(p) {
         await rm(join(root, p), { force: true });
       },
@@ -666,6 +673,59 @@ var init_render = __esm({
       const stale = await findStale(io, entries);
       const views = renderViews(entries, config, stale, await loadUsage(io), io.target);
       return { written: await writeViews(io, views), removed: await pruneViews(io, views), stale };
+    };
+  }
+});
+
+// src/core/docs.ts
+var PROJECT_DOCS, DOCS_DIR, SKIPPED_DOC_DIRS, DOCS_LIMITS, isMarkdown, byName, readOrSkip, readProjectDocs;
+var init_docs = __esm({
+  "src/core/docs.ts"() {
+    "use strict";
+    init_io();
+    init_privacy();
+    PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
+    DOCS_DIR = "docs";
+    SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
+    DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
+    isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
+    byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    readOrSkip = (io, path) => io.read(path).catch(() => void 0);
+    readProjectDocs = async (io, excluded) => {
+      const out = [];
+      let total = 0;
+      for (const path of PROJECT_DOCS) {
+        if (isExcluded(path, excluded)) continue;
+        const text = (await readOrSkip(io, path))?.slice(0, DOCS_LIMITS.fileChars);
+        if (!text) continue;
+        out.push(text);
+        total += text.length;
+      }
+      const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
+      const folders = [{ dir: DOCS_DIR, depth: 1 }];
+      let listings = 0;
+      let reads = 0;
+      for (let next = folders.shift(); next; next = folders.shift()) {
+        if (isExcluded(next.dir, wholeFolders)) continue;
+        if (listings++ >= DOCS_LIMITS.listings) break;
+        const entries = (await io.entries(next.dir).catch(() => [])).sort(byName);
+        for (const entry of entries) {
+          if (entry.name.startsWith(".")) continue;
+          const path = joinPath(next.dir, entry.name);
+          if (entry.dir) {
+            if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
+            continue;
+          }
+          if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
+          if (reads++ >= DOCS_LIMITS.reads) return out;
+          const text = await readOrSkip(io, path);
+          if (!text || text.length > DOCS_LIMITS.fileChars) continue;
+          if (total + text.length > DOCS_LIMITS.totalChars) return out;
+          out.push(text);
+          total += text.length;
+        }
+      }
+      return out;
     };
   }
 });
@@ -1572,10 +1632,11 @@ var init_signals = __esm({
 });
 
 // src/analyzer/pipeline.ts
-var DOCS, TOP_K, toUsage, CANDIDATES, readLines, writeProposal, pickCandidates, alreadyAnalysed, readDocs, analyzeSegment;
+var TOP_K, toUsage, CANDIDATES, readLines, writeProposal, pickCandidates, alreadyAnalysed, analyzeSegment;
 var init_pipeline = __esm({
   "src/analyzer/pipeline.ts"() {
     "use strict";
+    init_docs();
     init_io();
     init_ledger();
     init_lock();
@@ -1593,7 +1654,6 @@ var init_pipeline = __esm({
     init_prompts();
     init_report();
     init_signals();
-    DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
     TOP_K = 15;
     toUsage = (u) => addUsage(emptyUsage(), u ?? {});
     CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -1612,15 +1672,6 @@ var init_pipeline = __esm({
       return out;
     };
     alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
-    readDocs = async (io, excluded) => {
-      const out = [];
-      for (const p of DOCS) {
-        if (isExcluded(p, excluded)) continue;
-        const t = await io.read(p);
-        if (t) out.push(t.slice(0, 5e4));
-      }
-      return out;
-    };
     analyzeSegment = async (args) => {
       const { io, llm, config, segment: seg, now: now2 } = args;
       const ts = now2.toISOString();
@@ -1699,7 +1750,7 @@ ${notes.slice(-24e3)}`;
           entries: state2.entries,
           io,
           config,
-          docs: await readDocs(io, config.privacy.excludePaths),
+          docs: await readProjectDocs(io, config.privacy.excludePaths),
           now: ts,
           src,
           skipped: await loadSkipped(io),
@@ -2827,11 +2878,12 @@ refresh();
 // src/cli/main.ts
 var main_exports = {};
 import { execFileSync } from "node:child_process";
-var HELP, MIN_CLAUDE, now, readDocs2, printOutcomes, printRender, init, status, report, options, add, change, review, baseline, gc, claudeVersion, doctor, main;
+var HELP, MIN_CLAUDE, now, printOutcomes, printRender, init, status, report, options, add, change, review, baseline, gc, claudeVersion, doctor, main;
 var init_main = __esm({
   async "src/cli/main.ts"() {
     "use strict";
     init_config();
+    init_docs();
     init_io();
     init_ledger();
     init_lock();
@@ -2879,14 +2931,6 @@ Usage: archivist <command> [--root <dir>]
 `;
     MIN_CLAUDE = [2, 1, 290];
     now = () => (/* @__PURE__ */ new Date()).toISOString();
-    readDocs2 = async (io) => {
-      const out = [];
-      for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md"]) {
-        const t = await io.read(p);
-        if (t) out.push(t);
-      }
-      return out;
-    };
     printOutcomes = (outcomes) => {
       for (const o of outcomes) {
         const what = o.op.op === "add" ? o.op.title : o.title ?? ("id" in o.op ? o.op.id : "");
@@ -2902,7 +2946,7 @@ Usage: archivist <command> [--root <dir>]
       if (!await io.exists(PATHS.gitignore)) await io.write(PATHS.gitignore, ".local/\n");
       const config = await loadConfig(io);
       const state = await loadState(io);
-      const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readDocs2(io), now: now(), source: "init" });
+      const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readProjectDocs(io, config.privacy.excludePaths), now: now(), source: "init" });
       await appendLedger(io, v.records);
       console.log(`Archivist set up in ${io.root}`);
       printOutcomes([...v.applied, ...v.rejected]);

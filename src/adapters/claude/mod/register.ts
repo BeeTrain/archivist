@@ -140,6 +140,14 @@ function makeIo($: any, base: string): Io {
       const entries = (await $.fs.list(abs(dir))) as { name: string }[]
       return entries.map((e) => e.name)
     },
+    async entries(dir) {
+      try {
+        const entries = (await $.fs.list(abs(dir))) as { name: string; kind: string }[]
+        return entries.map((e) => ({ name: e.name, dir: e.kind === 'dir' }))
+      } catch {
+        return []
+      }
+    },
     mutex: {
       async claim(p) {
         await $.process.run(['mkdir', '-p', abs(p).replace(/\/[^/]+$/, '')])

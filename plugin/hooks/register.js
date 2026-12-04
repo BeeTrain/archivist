@@ -1828,6 +1828,51 @@ var withLine = (lines, line, at, max = LOG_LINES) => [...lines ?? [], `${at.toIS
 var shouldRecount = (kind) => kind !== "event";
 var countsText = (entries, queued) => entries || queued ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}` : void 0;
 
+// src/core/docs.ts
+var PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
+var DOCS_DIR = "docs";
+var SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
+var DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
+var isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
+var byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+var readOrSkip = (io, path) => io.read(path).catch(() => void 0);
+var readProjectDocs = async (io, excluded) => {
+  const out = [];
+  let total = 0;
+  for (const path of PROJECT_DOCS) {
+    if (isExcluded(path, excluded)) continue;
+    const text = (await readOrSkip(io, path))?.slice(0, DOCS_LIMITS.fileChars);
+    if (!text) continue;
+    out.push(text);
+    total += text.length;
+  }
+  const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
+  const folders = [{ dir: DOCS_DIR, depth: 1 }];
+  let listings = 0;
+  let reads = 0;
+  for (let next = folders.shift(); next; next = folders.shift()) {
+    if (isExcluded(next.dir, wholeFolders)) continue;
+    if (listings++ >= DOCS_LIMITS.listings) break;
+    const entries = (await io.entries(next.dir).catch(() => [])).sort(byName);
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const path = joinPath(next.dir, entry.name);
+      if (entry.dir) {
+        if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
+        continue;
+      }
+      if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
+      if (reads++ >= DOCS_LIMITS.reads) return out;
+      const text = await readOrSkip(io, path);
+      if (!text || text.length > DOCS_LIMITS.fileChars) continue;
+      if (total + text.length > DOCS_LIMITS.totalChars) return out;
+      out.push(text);
+      total += text.length;
+    }
+  }
+  return out;
+};
+
 // src/analyzer/digest.ts
 var toolLine = (t) => {
   const i = t.input;
@@ -2095,7 +2140,6 @@ var signalsText = (s) => {
 };
 
 // src/analyzer/pipeline.ts
-var DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 var TOP_K = 15;
 var toUsage = (u) => addUsage(emptyUsage(), u ?? {});
 var CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -2114,15 +2158,6 @@ var pickCandidates = (entries, seg2, edits, k2 = TOP_K) => {
   return out;
 };
 var alreadyAnalysed = async (io, segment2) => (await loadAnalyses(io)).some((a) => a.segment === segment2) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment2) || (await listProposals(io)).some((p) => p.src?.segment === segment2);
-var readDocs = async (io, excluded) => {
-  const out = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 5e4));
-  }
-  return out;
-};
 var analyzeSegment = async (args) => {
   const { io, llm, config, segment: seg2, now } = args;
   const ts = now.toISOString();
@@ -2201,7 +2236,7 @@ ${notes.slice(-24e3)}`;
       entries: state2.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs: await readProjectDocs(io, config.privacy.excludePaths),
       now: ts,
       src,
       skipped: await loadSkipped(io),
@@ -2373,6 +2408,14 @@ function makeIo($, base) {
       if (!await $.fs.exists(abs(dir))) return [];
       const entries = await $.fs.list(abs(dir));
       return entries.map((e) => e.name);
+    },
+    async entries(dir) {
+      try {
+        const entries = await $.fs.list(abs(dir));
+        return entries.map((e) => ({ name: e.name, dir: e.kind === "dir" }));
+      } catch {
+        return [];
+      }
     },
     mutex: {
       async claim(p) {

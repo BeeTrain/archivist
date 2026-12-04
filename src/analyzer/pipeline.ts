@@ -1,10 +1,11 @@
 // Segment → signals → (gate) → reflect → curate → validate → ledger → views → report.
 import type { Config } from "../core/config.js";
+import { readProjectDocs } from "../core/docs.js";
 import { PATHS, joinPath, type Io, type Llm } from "../core/io.js";
 import { activeEntries, appendLedger, loadState, parseLedger } from "../core/ledger.js";
 import { withLock } from "../core/lock.js";
 import { factsForTask, type MemoryReader } from "../core/memory-search.js";
-import { redact, isExcluded } from "../core/privacy.js";
+import { redact } from "../core/privacy.js";
 import { groupAreas, renderAll } from "../core/render.js";
 import { appendAnalysis, appendMetrics, loadAnalyses, loadMetrics, toMetrics } from "../core/metrics.js";
 import { commandsUsed, loadUsage, recordUse, saveUsage } from "../core/usage.js";
@@ -18,7 +19,6 @@ import { CURATE_SYSTEM, curatePrompt, reflectPrompt } from "./prompts.js";
 import { reportMarkdown, type Report } from "./report.js";
 import { computeSignals, isTrivial, signalsText } from "./signals.js";
 
-const DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 const TOP_K = 15;
 
 export type AnalysisResult =
@@ -51,16 +51,6 @@ const alreadyAnalysed = async (io: Io, segment: string): Promise<boolean> =>
   (await loadAnalyses(io)).some((a) => a.segment === segment) ||
   parseLedger((await io.read(PATHS.ledger)) ?? "").records.some((r) => r.src?.segment === segment) ||
   (await listProposals(io)).some((p) => p.src?.segment === segment);
-
-const readDocs = async (io: Io, excluded: string[]): Promise<string[]> => {
-  const out: string[] = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 50_000));
-  }
-  return out;
-};
 
 export const analyzeSegment = async (args: {
   io: Io;
@@ -167,7 +157,7 @@ export const analyzeSegment = async (args: {
       entries: state.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs: await readProjectDocs(io, config.privacy.excludePaths),
       now: ts,
       src,
       skipped: await loadSkipped(io),

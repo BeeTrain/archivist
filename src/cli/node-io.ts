@@ -28,6 +28,13 @@ const rawNodeIo = (root: string): Io => ({
       return [];
     }
   },
+  async entries(dir) {
+    try {
+      return (await readdir(join(root, dir), { withFileTypes: true })).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
+    } catch {
+      return [];
+    }
+  },
   async remove(p) {
     await rm(join(root, p), { force: true });
   },

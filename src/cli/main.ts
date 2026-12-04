@@ -2,6 +2,7 @@
 // project up, records and reviews knowledge by hand, and checks the setup.
 import { execFileSync } from "node:child_process";
 import { DEFAULT_CONFIG, loadConfig } from "../core/config.js";
+import { readProjectDocs } from "../core/docs.js";
 import { PATHS, targetPaths, type Io } from "../core/io.js";
 import { activeEntries, appendLedger, loadState } from "../core/ledger.js";
 import { withLock } from "../core/lock.js";
@@ -53,15 +54,6 @@ const MIN_CLAUDE = [2, 1, 290];
 
 const now = (): string => new Date().toISOString();
 
-const readDocs = async (io: Io): Promise<string[]> => {
-  const out: string[] = [];
-  for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md"]) {
-    const t = await io.read(p);
-    if (t) out.push(t);
-  }
-  return out;
-};
-
 const printOutcomes = (outcomes: Outcome[]): void => {
   for (const o of outcomes) {
     const what = o.op.op === "add" ? o.op.title : (o.title ?? ("id" in o.op ? o.op.id : ""));
@@ -80,7 +72,7 @@ const init = async (io: Io): Promise<void> =>
     if (!(await io.exists(PATHS.gitignore))) await io.write(PATHS.gitignore, ".local/\n");
     const config = await loadConfig(io);
     const state = await loadState(io);
-    const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readDocs(io), now: now(), source: "init" });
+    const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readProjectDocs(io, config.privacy.excludePaths), now: now(), source: "init" });
     await appendLedger(io, v.records);
     console.log(`Archivist set up in ${io.root}`);
     printOutcomes([...v.applied, ...v.rejected]);
