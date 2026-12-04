@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { analyzeSegment } from "../src/analyzer/pipeline.js";
 import { PATHS, type Llm } from "../src/core/io.js";
 import { appendLedger, loadState } from "../src/core/ledger.js";
-import { healthText } from "../src/core/maintenance.js";
+import { gcReport, healthText } from "../src/core/maintenance.js";
 import { ANALYSES, BASELINE, METRICS, loadAnalyses } from "../src/core/metrics.js";
 import { USAGE } from "../src/core/usage.js";
 import { config, entry, memoryIo, segment } from "./helpers.js";
@@ -33,7 +33,8 @@ describe("health", () => {
       entry({ id, type: "gotcha", title, content: `${title}: a distinct fact number ${id}`, evidence: [{ file: evidence }], created: day(20) });
     await appendLedger(io, [old("gk-1", "Alpha"), old("gk-2", "Beta"), old("gk-3", "Gamma"), old("gk-4", "Gone", "src/removed.ts")].map(add));
     io.files.set(`${PATHS.proposals}/p-0.json`, JSON.stringify({ ts: day(1), op: { op: "add", type: "decision", title: "Stream CSV", content: "Stream exports", rationale: "1 GB", confidence: 0.7 } }));
-    io.files.set(METRICS, jsonl(Array.from({ length: 6 }, (_, i) => ({ ts: day(i + 1), source: "live", toolCalls: 9 }))));
+    io.files.set(METRICS, jsonl([10, 6, 5, 4, 3, 2, 1].map((d) => ({ ts: day(d), source: "live", toolCalls: 9 }))));
+    io.files.set(USAGE, JSON.stringify({ "gk-4": { seen: 2, used: 0, helpful: 0, harmful: 0 } }));
     io.files.set(ANALYSES, jsonl(Array.from({ length: 6 }, (_, i) => ({ ts: day(i + 1), outcome: "done", applied: 0, proposals: 0, dropped: 2, tokens: 5000, ...(i === 0 ? { error: "curate: api-error" } : {}) }))));
     const log = [`${day(1)} seg x: failed: boom`, `${day(2)} seg y: postponed: five_hour rate limit at 95%`, `${day(9)} seg z: failed: too old to count`];
     const text = await healthText(io, (await loadState(io)).entries, config(), now, { log });
@@ -48,6 +49,74 @@ describe("health", () => {
     expect(todo).toContain("3 entries never met in a week");
     expect(todo).toContain("nothing recorded in a week of tasks");
     expect(todo).toContain("no baseline yet");
+  });
+});
+
+describe("unused entries in a copy that may not have watched them being used", () => {
+  const old = (id: string, title: string) =>
+    entry({ id, type: "gotcha", title, content: `${title}: a distinct fact number ${id}`, evidence: [{ file: "package.json" }], created: day(90), updated: day(90) });
+  const project = async (usage: object | undefined, firstTask?: number) => {
+    const io = memoryIo({ "package.json": "{}" });
+    await appendLedger(io, [old("gk-1", "Alpha"), old("gk-2", "Beta"), old("gk-3", "Gamma")].map(add));
+    if (firstTask) io.files.set(METRICS, jsonl([firstTask, 1].map((d) => ({ ts: day(d), source: "live", toolCalls: 9 }))));
+    if (usage) io.files.set(USAGE, JSON.stringify(usage));
+    return { io, entries: (await loadState(io)).entries };
+  };
+  const gc = (p: Awaited<ReturnType<typeof project>>, o: { apply?: boolean; force?: boolean }) =>
+    gcReport(p.io, p.entries, config(), { days: 60, now, apply: false, force: false, ...o });
+  const judged = { "gk-1": { seen: 4, used: 1, helpful: 1, harmful: 0, lastUsed: day(5) } };
+
+  it("gc retires nothing and says why when no task here loaded a rule file or judged an entry", async () => {
+    const r = await gc(await project({ "cmd-x": { seen: 0, used: 5, helpful: 0, harmful: 0, lastUsed: day(2) } }, 80), { apply: true });
+    expect(r).toMatchObject({ retire: [], refused: true });
+    expect(r.text).toContain("no task in this copy loaded an entry's rule file or judged an entry");
+    expect(r.text).toContain("3 entries show no sign of use in 60 days");
+    expect(r.text).toContain("--apply --force");
+    expect(r.text).not.toContain("`gk-1`");
+  });
+
+  it("gc does not judge a longer period than this copy has measured tasks for", async () => {
+    const r = await gc(await project(judged, 20), { apply: true });
+    expect(r).toMatchObject({ retire: [], refused: true });
+    expect(r.text).toContain("this copy has measured tasks for 20 days only, fewer than 60");
+  });
+
+  it("gc says so when this copy has measured no task at all", async () => {
+    const r = await gc(await project(undefined), {});
+    expect(r).toMatchObject({ retire: [], refused: false });
+    expect(r.text).toContain("no task has been measured in this copy yet");
+    expect(r.text).not.toContain("Run with --apply");
+  });
+
+  it("gc retires them anyway with --force", async () => {
+    const r = await gc(await project(undefined), { apply: true, force: true });
+    expect(r.refused).toBe(false);
+    expect(r.retire.map((e) => e.id)).toEqual(["gk-1", "gk-2", "gk-3"]);
+  });
+
+  it("gc judges once this copy has watched the whole period and seen entries in use", async () => {
+    const listed = await gc(await project(judged, 80), {});
+    expect(listed.text).toContain("  `gk-2` [gotcha] Beta");
+    expect(listed.text).toContain("2 entries unused for 60 days. Run with --apply to retire them");
+    expect(listed.retire).toEqual([]);
+    const r = await gc(await project(judged, 80), { apply: true });
+    expect(r.refused).toBe(false);
+    expect(r.retire.map((e) => e.id)).toEqual(["gk-2", "gk-3"]);
+  });
+
+  it("health does not send the user to gc when this copy cannot tell", async () => {
+    const p = await project(undefined, 3);
+    const text = await healthText(p.io, p.entries, config(), now);
+    expect(text).toContain("- 3 entries older than a week never met here, which proves little: this copy has measured tasks for 3 days only, fewer than 7");
+    expect(text).not.toContain("never met, older than a week:");
+    expect(text).not.toContain("archivist gc");
+  });
+
+  it("health still names entries never met once this copy can tell", async () => {
+    const p = await project(judged, 10);
+    const text = await healthText(p.io, p.entries, config(), now);
+    expect(text).toContain("- never met, older than a week: `gk-2` Beta; `gk-3` Gamma");
+    expect(text).not.toContain("proves little");
   });
 });
 

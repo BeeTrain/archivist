@@ -8,7 +8,7 @@ import { redact, isExcluded } from "../core/privacy.js";
 import { groupAreas, renderAll } from "../core/render.js";
 import { appendAnalysis, appendMetrics, loadAnalyses, loadMetrics, toMetrics } from "../core/metrics.js";
 import { commandsUsed, loadUsage, recordUse, saveUsage } from "../core/usage.js";
-import { expireProposals, listProposals, loadSkipped } from "../core/review.js";
+import { expireProposals, listProposals, loadSkipped, loadSkippedChanges } from "../core/review.js";
 import { bm25, globToRegExp, truncate } from "../core/text.js";
 import { addUsage, emptyUsage, weightedTokens, type Entry, type Message, type ProposedOp, type RecordSource, type Segment, type Usage } from "../core/types.js";
 import { validateOps } from "../core/validate.js";
@@ -162,6 +162,7 @@ export const analyzeSegment = async (args: {
     const state = await loadState(io);
     const known = new Set(activeEntries(state.entries).map((e) => e.id));
     const src = { segment: seg.id };
+    const skippedChanges = await loadSkippedChanges(io);
     const v = await validateOps({
       ops: reply?.ops ?? [],
       entries: state.entries,
@@ -171,6 +172,7 @@ export const analyzeSegment = async (args: {
       now: ts,
       src,
       skipped: await loadSkipped(io),
+      skippedChanges,
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => (JSON.parse(l) as { text: string }).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
       groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
@@ -197,7 +199,7 @@ export const analyzeSegment = async (args: {
     await saveUsage(io, counters);
     const proposals = [...v.proposals];
     const pending = new Set((await listProposals(io)).filter((p) => p.op.op === "deprecate").map((p) => ("id" in p.op ? p.op.id : "")));
-    for (const id of harmful.filter((h) => !pending.has(h))) {
+    for (const id of harmful.filter((h) => !pending.has(h) && !skippedChanges.deprecate.has(h))) {
       const e = state.entries.get(id)!;
       const reason = `judged wrong in ${counters[id]!.harmful} tasks, helpful in ${counters[id]!.helpful}`;
       proposals.push({ op: { op: "deprecate", id, reason, confidence: 0.7 }, id, type: e.type, title: e.title, reason });

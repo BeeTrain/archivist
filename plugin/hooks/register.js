@@ -426,13 +426,22 @@ var bump = (u, id, field, ts) => {
   e[field]++;
   if (ts && field !== "seen") e.lastUsed = ts;
 };
-var commandWords = (content) => (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter((w) => w && !/^[<[{]/.test(w)).slice(0, 3);
+var recordedCommand = (content) => {
+  const all = (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter(Boolean);
+  const words = all.filter((w) => !/^[<[{]/.test(w)).slice(0, 3);
+  return { words, takesArgs: all.length > words.length };
+};
 var lastStep = (cmd) => (cmd.split(/&&|;/).at(-1) ?? cmd).trim();
+var ranAs = ({ words, takesArgs }, ran) => {
+  if (words.length >= 2) return ran.startsWith(words.join(" "));
+  const [word] = words;
+  return word !== void 0 && (ran === word || takesArgs && ran.startsWith(`${word} `));
+};
 var commandsUsed = (entries, tools) => {
   const ran = tools.filter((t) => t.tool === "Bash" && t.ok && t.target).map((t) => lastStep(t.target));
   return entries.filter((e) => e.type === "command").filter((e) => {
-    const words = commandWords(e.content);
-    return words.length >= 2 && ran.some((r) => r.startsWith(words.join(" ")));
+    const recorded = recordedCommand(e.content);
+    return ran.some((r) => ranAs(recorded, r));
   }).map((e) => e.id);
 };
 var recordUse = (u, args) => {
@@ -652,6 +661,7 @@ var DOC_COVERAGE = 0.6;
 var IN_THE_NOTES = 0.5;
 var NOT_IN_NOTES = "not in the task's notes";
 var RETIREMENT_REVIEW = "retiring an entry requires review when external memory was shown";
+var SKIPPED_BEFORE = "skipped in an earlier review";
 var codeSpans = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\s+/g, " ").trim()).filter((c) => c.length >= 3);
 var supportedBy = (text, source) => {
   const flat = source.replace(/\s+/g, " ");
@@ -670,6 +680,13 @@ var findDuplicate = (entries, type, title, content) => {
     if (s.jaccard >= PARAPHRASE.jaccard && s.overlap >= PARAPHRASE.overlap && (!best || s.jaccard > best.score)) best = { e, score: s.jaccard };
   }
   return best?.e;
+};
+var updateText = (op) => [op.title, op.content, op.rationale].filter(Boolean).join(" ");
+var sameChange = (a, b) => codeSpans(a).join("\n") === codeSpans(b).join("\n") && jaccard(a, b) >= DUP_ENTRY;
+var skippedEarlier = (op, id, skipped) => {
+  if (op.op === "deprecate") return Boolean(skipped?.deprecate.has(id));
+  if (op.op === "update") return Boolean(skipped?.update.get(id)?.some((text) => sameChange(text, updateText(op))));
+  return false;
 };
 var sameFact = (a, b) => {
   if (jaccard(a, b) >= DUP_ENTRY) return true;
@@ -735,7 +752,7 @@ var validateOps = async (args) => {
         notes.push(NOT_IN_NOTES);
       }
       if ((args.skipped ?? []).some((s) => jaccard(s, `${title} ${content}`) >= DUP_ENTRY)) {
-        out.rejected.push({ op, reason: "skipped in an earlier review" });
+        out.rejected.push({ op, reason: SKIPPED_BEFORE });
         continue;
       }
       if (op.type === "procedure" && args.source !== "user") {
@@ -828,6 +845,10 @@ var validateOps = async (args) => {
     if (touched.has(target.id)) continue;
     touched.add(target.id);
     const base = { op, id: target.id, type: target.type, title: target.title };
+    if (skippedEarlier(op, target.id, args.skippedChanges)) {
+      out.rejected.push({ ...base, reason: SKIPPED_BEFORE });
+      continue;
+    }
     if (op.op === "reinforce") {
       out.records.push({ v: 1, ts: now, op: "reinforce", id: target.id, src });
       out.applied.push(base);
@@ -915,21 +936,38 @@ var applyProposals = async (io, config, chosen, now) => withLock(io, async () =>
   }
   return outcomes;
 });
+var skippedRow = (op, now) => {
+  if (op.op === "add") return { ts: now, text: `${op.title} ${op.content}` };
+  if (op.op === "update") return { ts: now, text: updateText(op), op: op.op, id: op.id };
+  if (op.op === "deprecate") return { ts: now, text: describeOp(op), op: op.op, id: op.id };
+  return { ts: now, text: describeOp(op) };
+};
 var skipProposals = async (io, chosen, now) => withLock(io, async () => {
   const waiting = await stillWaiting(io, chosen);
   const prev = await io.read(SKIPPED) ?? "";
-  const lines = waiting.map((p) => JSON.stringify({ ts: now, text: p.op.op === "add" ? `${p.op.title} ${p.op.content}` : describeOp(p.op) }));
+  const lines = waiting.map((p) => JSON.stringify(skippedRow(p.op, now)));
   if (lines.length) await io.write(SKIPPED, prev + lines.join("\n") + "\n");
   for (const p of waiting) await io.remove?.(p.path);
   return waiting.length;
 });
-var loadSkipped = async (io) => (await io.read(SKIPPED) ?? "").split("\n").filter(Boolean).flatMap((l) => {
+var loadSkippedRows = async (io) => (await io.read(SKIPPED) ?? "").split("\n").filter(Boolean).flatMap((l) => {
   try {
-    return [String(JSON.parse(l).text)];
+    const row = JSON.parse(l);
+    return row && typeof row === "object" ? [row] : [];
   } catch {
     return [];
   }
 });
+var loadSkipped = async (io) => (await loadSkippedRows(io)).map((r) => String(r.text));
+var loadSkippedChanges = async (io) => {
+  const out = { update: /* @__PURE__ */ new Map(), deprecate: /* @__PURE__ */ new Set() };
+  for (const r of await loadSkippedRows(io)) {
+    if (!r.id) continue;
+    if (r.op === "deprecate") out.deprecate.add(r.id);
+    if (r.op === "update") out.update.set(r.id, [...out.update.get(r.id) ?? [], String(r.text)]);
+  }
+  return out;
+};
 var editFromOptions = (o) => ({
   ...o.title ? { title: o.title } : {},
   ...o.content ? { content: o.content } : {},
@@ -1233,6 +1271,16 @@ var recallText = (entries, query, k2 = 5) => {
     return `- \`${e.id}\` [${e.type}] ${e.title}: ${e.content.replace(/\s*\n\s*/g, " ")}${where}`;
   }).join("\n");
 };
+var DAY = 864e5;
+var historyGap = async (io, days, now) => {
+  const first = (await loadMetrics(io)).filter((m) => m.source === "live").map((m) => m.ts).sort()[0];
+  if (!first) return "no task has been measured in this copy yet";
+  const watched = Math.floor((now.getTime() - Date.parse(first)) / DAY);
+  if (watched < days) return `this copy has measured tasks for ${watched} days only, fewer than ${days}`;
+  if (!Object.values(await loadUsage(io)).some((u) => u.seen || u.helpful || u.harmful))
+    return "no task in this copy loaded an entry's rule file or judged an entry, so only running a recorded command counts as use here";
+  return void 0;
+};
 var lint = async (io, entries, config) => {
   const out = [];
   const active = activeEntries(entries);
@@ -1291,7 +1339,9 @@ var healthText = async (io, entries, config, now, extras = {}) => {
   const spent = week.reduce((s, a) => s + a.tokens, 0);
   const usage = await loadUsage(io);
   const met = active.filter((e) => usage[e.id]).length;
-  const neverMet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const unmet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const gap = unmet.length ? await historyGap(io, 7, now) : void 0;
+  const neverMet = gap ? [] : unmet;
   const wrong = active.filter((e) => (usage[e.id]?.harmful ?? 0) > (usage[e.id]?.helpful ?? 0));
   const warnings = (await lint(io, entries, config)).filter((f) => f.level === "warn");
   const k2 = (n) => n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
@@ -1311,6 +1361,7 @@ var healthText = async (io, entries, config, now, extras = {}) => {
     "## Entries in use",
     `- ${met} of ${active.length} met in a task (rule loaded, command run, or confirmed)`,
     ...neverMet.length ? [`- never met, older than a week: ${neverMet.slice(0, 5).map((e) => `\`${e.id}\` ${e.title}`).join("; ")}${neverMet.length > 5 ? ` and ${neverMet.length - 5} more` : ""}`] : [],
+    ...gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : [],
     ...wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []
   ];
   const memories = await loadMemoryCaches(io);
@@ -2196,6 +2247,7 @@ ${notes.slice(-24e3)}`;
     const state2 = await loadState(io);
     const known = new Set(activeEntries(state2.entries).map((e) => e.id));
     const src = { segment: seg2.id };
+    const skippedChanges = await loadSkippedChanges(io);
     const v = await validateOps({
       ops: reply?.ops ?? [],
       entries: state2.entries,
@@ -2205,6 +2257,7 @@ ${notes.slice(-24e3)}`;
       now: ts,
       src,
       skipped: await loadSkipped(io),
+      skippedChanges,
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
       groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
@@ -2227,7 +2280,7 @@ ${notes.slice(-24e3)}`;
     await saveUsage(io, counters);
     const proposals = [...v.proposals];
     const pending = new Set((await listProposals(io)).filter((p) => p.op.op === "deprecate").map((p) => "id" in p.op ? p.op.id : ""));
-    for (const id of harmful.filter((h) => !pending.has(h))) {
+    for (const id of harmful.filter((h) => !pending.has(h) && !skippedChanges.deprecate.has(h))) {
       const e = state2.entries.get(id);
       const reason = `judged wrong in ${counters[id].harmful} tasks, helpful in ${counters[id].helpful}`;
       proposals.push({ op: { op: "deprecate", id, reason, confidence: 0.7 }, id, type: e.type, title: e.title, reason });

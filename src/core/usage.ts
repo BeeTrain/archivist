@@ -33,14 +33,19 @@ const bump = (u: UsageMap, id: string, field: "seen" | "used" | "helpful" | "har
   if (ts && field !== "seen") e.lastUsed = ts;
 };
 
-/** The first code span of an entry's content, as words: `pnpm vitest run <path>` → ["pnpm", "vitest", "run"]. */
-const commandWords = (content: string): string[] =>
-  (content.match(/`([^`]+)`/)?.[1] ?? "")
-    .split(/\s+/)
-    .filter((w) => w && !/^[<[{]/.test(w))
-    .slice(0, 3);
+const recordedCommand = (content: string): { words: string[]; takesArgs: boolean } => {
+  const all = (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter(Boolean);
+  const words = all.filter((w) => !/^[<[{]/.test(w)).slice(0, 3);
+  return { words, takesArgs: all.length > words.length };
+};
 
 const lastStep = (cmd: string): string => (cmd.split(/&&|;/).at(-1) ?? cmd).trim();
+
+const ranAs = ({ words, takesArgs }: ReturnType<typeof recordedCommand>, ran: string): boolean => {
+  if (words.length >= 2) return ran.startsWith(words.join(" "));
+  const [word] = words;
+  return word !== undefined && (ran === word || (takesArgs && ran.startsWith(`${word} `)));
+};
 
 /** A command entry counts as used when a task ran a command that starts the way the recorded one does. */
 export const commandsUsed = (entries: Entry[], tools: ToolEvent[]): string[] => {
@@ -48,8 +53,8 @@ export const commandsUsed = (entries: Entry[], tools: ToolEvent[]): string[] => 
   return entries
     .filter((e) => e.type === "command")
     .filter((e) => {
-      const words = commandWords(e.content);
-      return words.length >= 2 && ran.some((r) => r.startsWith(words.join(" ")));
+      const recorded = recordedCommand(e.content);
+      return ran.some((r) => ranAs(recorded, r));
     })
     .map((e) => e.id);
 };

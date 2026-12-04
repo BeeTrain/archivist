@@ -1,12 +1,36 @@
 import { randomBytes, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { basename } from "node:path";
+import { loadConfig } from "../core/config.js";
 import type { Io } from "../core/io.js";
 import { activeEntries, loadState } from "../core/ledger.js";
+import { loadAnalyses, type AnalysisRecord } from "../core/metrics.js";
 import { describeOp, listProposals } from "../core/review.js";
-import { analysisStatus } from "../adapters/codex/queue.js";
+import { analysisStatus as codexAnalysis } from "../adapters/codex/queue.js";
 import { analysisSnapshot as opencodeAnalysis } from "../adapters/opencode/queue.js";
 import { analysisStatus as antigravityAnalysis } from "../adapters/antigravity/queue.js";
+
+const analysisMessage = (a: AnalysisRecord): string =>
+  a.error
+    ? `Анализ не удался: ${a.error}`
+    : a.outcome === "skipped"
+      ? "Пропущено: простая задача"
+      : `Последний анализ: записано ${a.applied}, на ревью ${a.proposals}`;
+
+const claudeAnalysis = async (io: Io) => ({
+  enabled: (await loadConfig(io)).enabled,
+  tasks: (await loadAnalyses(io))
+    .map((a) => ({ state: a.error ? ("failed" as const) : ("done" as const), message: analysisMessage(a), updatedAt: Date.parse(a.ts) }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 10),
+});
+
+const targetAnalysis = (io: Io) => {
+  if (io.target === "codex") return codexAnalysis(io);
+  if (io.target === "opencode") return opencodeAnalysis(io);
+  if (io.target === "antigravity") return antigravityAnalysis(io);
+  return claudeAnalysis(io);
+};
 
 export const panelSnapshot = async (io: Io) => {
   const [state, proposals] = await Promise.all([loadState(io), listProposals(io)]);
@@ -16,7 +40,7 @@ export const panelSnapshot = async (io: Io) => {
     entries,
     proposals: proposals.map((p) => ({ id: p.id, text: describeOp(p.op), reason: p.reason })),
     counts: { entries: entries.length, review: proposals.length },
-    analysis: await (io.target === "opencode" ? opencodeAnalysis(io) : io.target === "antigravity" ? antigravityAnalysis(io) : analysisStatus(io)),
+    analysis: await targetAnalysis(io),
     updatedAt: new Date().toISOString(),
   };
 };

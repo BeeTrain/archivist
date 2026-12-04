@@ -606,6 +606,7 @@ var DOC_COVERAGE = 0.6;
 var IN_THE_NOTES = 0.5;
 var NOT_IN_NOTES = "not in the task's notes";
 var RETIREMENT_REVIEW = "retiring an entry requires review when external memory was shown";
+var SKIPPED_BEFORE = "skipped in an earlier review";
 var codeSpans = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\s+/g, " ").trim()).filter((c) => c.length >= 3);
 var supportedBy = (text, source) => {
   const flat = source.replace(/\s+/g, " ");
@@ -624,6 +625,13 @@ var findDuplicate = (entries, type, title2, content) => {
     if (s.jaccard >= PARAPHRASE.jaccard && s.overlap >= PARAPHRASE.overlap && (!best || s.jaccard > best.score)) best = { e, score: s.jaccard };
   }
   return best?.e;
+};
+var updateText = (op) => [op.title, op.content, op.rationale].filter(Boolean).join(" ");
+var sameChange = (a, b) => codeSpans(a).join("\n") === codeSpans(b).join("\n") && jaccard(a, b) >= DUP_ENTRY;
+var skippedEarlier = (op, id, skipped) => {
+  if (op.op === "deprecate") return Boolean(skipped?.deprecate.has(id));
+  if (op.op === "update") return Boolean(skipped?.update.get(id)?.some((text) => sameChange(text, updateText(op))));
+  return false;
 };
 var sameFact = (a, b) => {
   if (jaccard(a, b) >= DUP_ENTRY) return true;
@@ -689,7 +697,7 @@ var validateOps = async (args) => {
         notes.push(NOT_IN_NOTES);
       }
       if ((args.skipped ?? []).some((s) => jaccard(s, `${title2} ${content}`) >= DUP_ENTRY)) {
-        out.rejected.push({ op, reason: "skipped in an earlier review" });
+        out.rejected.push({ op, reason: SKIPPED_BEFORE });
         continue;
       }
       if (op.type === "procedure" && args.source !== "user") {
@@ -782,6 +790,10 @@ var validateOps = async (args) => {
     if (touched.has(target2.id)) continue;
     touched.add(target2.id);
     const base = { op, id: target2.id, type: target2.type, title: target2.title };
+    if (skippedEarlier(op, target2.id, args.skippedChanges)) {
+      out.rejected.push({ ...base, reason: SKIPPED_BEFORE });
+      continue;
+    }
     if (op.op === "reinforce") {
       out.records.push({ v: 1, ts: now2, op: "reinforce", id: target2.id, src });
       out.applied.push(base);
@@ -870,10 +882,16 @@ var applyProposals = async (io, config, chosen, now2) => withLock(io, async () =
   }
   return outcomes;
 });
+var skippedRow = (op, now2) => {
+  if (op.op === "add") return { ts: now2, text: `${op.title} ${op.content}` };
+  if (op.op === "update") return { ts: now2, text: updateText(op), op: op.op, id: op.id };
+  if (op.op === "deprecate") return { ts: now2, text: describeOp(op), op: op.op, id: op.id };
+  return { ts: now2, text: describeOp(op) };
+};
 var skipProposals = async (io, chosen, now2) => withLock(io, async () => {
   const waiting = await stillWaiting(io, chosen);
   const prev = await io.read(SKIPPED) ?? "";
-  const lines = waiting.map((p) => JSON.stringify({ ts: now2, text: p.op.op === "add" ? `${p.op.title} ${p.op.content}` : describeOp(p.op) }));
+  const lines = waiting.map((p) => JSON.stringify(skippedRow(p.op, now2)));
   if (lines.length) await io.write(SKIPPED, prev + lines.join("\n") + "\n");
   for (const p of waiting) await io.remove?.(p.path);
   return waiting.length;
@@ -1143,6 +1161,33 @@ var gcCandidates = async (io, entries, days, now2) => unusedFor(
   now2
 );
 var gcRecords = (stale, days, ts) => stale.map((e) => ({ v: 1, ts, op: "deprecate", id: e.id, reason: `unused for ${days} days` }));
+var DAY = 864e5;
+var historyGap = async (io, days, now2) => {
+  const first = (await loadMetrics(io)).filter((m) => m.source === "live").map((m) => m.ts).sort()[0];
+  if (!first) return "no task has been measured in this copy yet";
+  const watched = Math.floor((now2.getTime() - Date.parse(first)) / DAY);
+  if (watched < days) return `this copy has measured tasks for ${watched} days only, fewer than ${days}`;
+  if (!Object.values(await loadUsage(io)).some((u) => u.seen || u.helpful || u.harmful))
+    return "no task in this copy loaded an entry's rule file or judged an entry, so only running a recorded command counts as use here";
+  return void 0;
+};
+var gcReport = async (io, entries, config, o) => {
+  const quiet = await gcCandidates(io, entries, o.days, o.now);
+  const lines = config.rules.files ? [] : ["Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry."];
+  if (!quiet.length) return { text: [...lines, `Every entry showed a sign of use in the last ${o.days} days.`].join("\n"), retire: [], refused: false };
+  const gap = await historyGap(io, o.days, o.now);
+  if (gap) lines.push(`Too little history in this copy to tell unused entries: ${gap}.`);
+  if (gap && !o.force) {
+    lines.push(
+      `${quiet.length} entries show no sign of use in ${o.days} days, but this copy may just not have seen them used, and retiring them changes the ledger everyone shares.`,
+      `${o.apply ? "Nothing retired. " : ""}--force lists them anyway; --apply --force retires them anyway.`
+    );
+    return { text: lines.join("\n"), retire: [], refused: o.apply };
+  }
+  lines.push(...quiet.map((e) => `  \`${e.id}\` [${e.type}] ${e.title}`));
+  if (!o.apply) lines.push(`${quiet.length} entries unused for ${o.days} days. Run with --apply to retire them (they stay in the ledger).`);
+  return { text: lines.join("\n"), retire: o.apply ? quiet : [], refused: false };
+};
 var lint = async (io, entries, config) => {
   const out = [];
   const active = activeEntries(entries);
@@ -1201,7 +1246,9 @@ var healthText = async (io, entries, config, now2, extras = {}) => {
   const spent = week.reduce((s, a) => s + a.tokens, 0);
   const usage = await loadUsage(io);
   const met = active.filter((e) => usage[e.id]).length;
-  const neverMet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const unmet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const gap = unmet.length ? await historyGap(io, 7, now2) : void 0;
+  const neverMet = gap ? [] : unmet;
   const wrong = active.filter((e) => (usage[e.id]?.harmful ?? 0) > (usage[e.id]?.helpful ?? 0));
   const warnings = (await lint(io, entries, config)).filter((f) => f.level === "warn");
   const k = (n) => n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
@@ -1221,6 +1268,7 @@ var healthText = async (io, entries, config, now2, extras = {}) => {
     "## Entries in use",
     `- ${met} of ${active.length} met in a task (rule loaded, command run, or confirmed)`,
     ...neverMet.length ? [`- never met, older than a week: ${neverMet.slice(0, 5).map((e) => `\`${e.id}\` ${e.title}`).join("; ")}${neverMet.length > 5 ? ` and ${neverMet.length - 5} more` : ""}`] : [],
+    ...gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : [],
     ...wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []
   ];
   const memories = await loadMemoryCaches(io);
@@ -1525,6 +1573,17 @@ var analysisStatus2 = async (io) => {
 };
 
 // src/cli/panel.ts
+var analysisMessage = (a) => a.error ? `\u0410\u043D\u0430\u043B\u0438\u0437 \u043D\u0435 \u0443\u0434\u0430\u043B\u0441\u044F: ${a.error}` : a.outcome === "skipped" ? "\u041F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E: \u043F\u0440\u043E\u0441\u0442\u0430\u044F \u0437\u0430\u0434\u0430\u0447\u0430" : `\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0430\u043D\u0430\u043B\u0438\u0437: \u0437\u0430\u043F\u0438\u0441\u0430\u043D\u043E ${a.applied}, \u043D\u0430 \u0440\u0435\u0432\u044C\u044E ${a.proposals}`;
+var claudeAnalysis = async (io) => ({
+  enabled: (await loadConfig(io)).enabled,
+  tasks: (await loadAnalyses(io)).map((a) => ({ state: a.error ? "failed" : "done", message: analysisMessage(a), updatedAt: Date.parse(a.ts) })).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 10)
+});
+var targetAnalysis = (io) => {
+  if (io.target === "codex") return analysisStatus(io);
+  if (io.target === "opencode") return analysisSnapshot(io);
+  if (io.target === "antigravity") return analysisStatus2(io);
+  return claudeAnalysis(io);
+};
 var panelSnapshot = async (io) => {
   const [state, proposals] = await Promise.all([loadState(io), listProposals(io)]);
   const entries = activeEntries(state.entries).map(({ id, type, title: title2, content }) => ({ id, type, title: title2, content }));
@@ -1533,7 +1592,7 @@ var panelSnapshot = async (io) => {
     entries,
     proposals: proposals.map((p) => ({ id: p.id, text: describeOp(p.op), reason: p.reason })),
     counts: { entries: entries.length, review: proposals.length },
-    analysis: await (io.target === "opencode" ? analysisSnapshot(io) : io.target === "antigravity" ? analysisStatus2(io) : analysisStatus(io)),
+    analysis: await targetAnalysis(io),
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
 };
@@ -1675,8 +1734,9 @@ Usage: archivist <command> [--root <dir>]
                         measure the project's Claude Code sessions before Archivist (from their transcripts)
   stats                 recent tasks against the baseline, and how each entry fares
   health                one look at how Archivist is doing here, and what to do about it
-  gc [--days 60] [--apply]
-                        entries with no sign of use for that long; --apply retires them
+  gc [--days 60] [--apply] [--force]
+                        entries with no sign of use for that long; --apply retires them. When this copy
+                        has too little history to tell, it only says so; --force lists and retires anyway
   lint                  near-duplicates, contradictions, stale entries, decisions without a reason, budgets
   render                regenerate the rule files, index and ADRs from the ledger
   doctor                check the setup
@@ -1793,29 +1853,24 @@ var baseline = async (io, args) => {
   console.log(compareText(void 0, b.summary).replace(/^No baseline yet.*\n\n/, "").replace("now (", "before ("));
 };
 var gc = async (io, args) => {
-  const o = options(args);
-  const days = Number(o.days ?? 60);
-  const state = await loadState(io);
-  const quiet = await gcCandidates(io, state.entries, days, /* @__PURE__ */ new Date());
-  if (!(await loadConfig(io)).rules.files)
-    console.log("Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry.");
-  if (!quiet.length) {
-    console.log(`Every entry showed a sign of use in the last ${days} days.`);
-    return;
-  }
-  for (const e of quiet) console.log(`  \`${e.id}\` [${e.type}] ${e.title}`);
-  if (!args.includes("--apply")) {
-    console.log(`${quiet.length} entries unused for ${days} days. Run with --apply to retire them (they stay in the ledger).`);
-    return;
-  }
+  const days = Number(options(args).days ?? 60);
+  const report2 = await gcReport(io, (await loadState(io)).entries, await loadConfig(io), {
+    days,
+    now: /* @__PURE__ */ new Date(),
+    apply: args.includes("--apply"),
+    force: args.includes("--force")
+  });
+  console.log(report2.text);
+  if (!report2.retire.length) return report2.refused ? 1 : 0;
   const retired = await withLock(io, async () => {
     const entries = (await loadState(io)).entries;
-    const still = quiet.filter((e) => entries.get(e.id)?.status === "active");
+    const still = report2.retire.filter((e) => entries.get(e.id)?.status === "active");
     await appendLedger(io, gcRecords(still, days, now()));
     printRender(await renderAll(io, (await loadState(io)).entries, await loadConfig(io)));
     return still.length;
   });
   console.log(`retired ${retired} entries`);
+  return 0;
 };
 var claudeVersion = () => {
   try {
@@ -1921,8 +1976,7 @@ var main = async () => {
       console.log(await healthText(io, (await loadState(io)).entries, await loadConfig(io), /* @__PURE__ */ new Date()));
       return 0;
     case "gc":
-      await gc(io, rest);
-      return 0;
+      return gc(io, rest);
     case "lint": {
       const findings = await lint(io, (await loadState(io)).entries, await loadConfig(io));
       for (const f of findings) console.log(`${f.level === "warn" ? "\u2718" : "\xB7"} ${f.text}`);

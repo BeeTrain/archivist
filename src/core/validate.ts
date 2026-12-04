@@ -44,6 +44,7 @@ const DOC_COVERAGE = 0.6;
 const IN_THE_NOTES = 0.5;
 const NOT_IN_NOTES = "not in the task's notes";
 const RETIREMENT_REVIEW = "retiring an entry requires review when external memory was shown";
+const SKIPPED_BEFORE = "skipped in an earlier review";
 
 const codeSpans = (text: string): string[] => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!.replace(/\s+/g, " ").trim()).filter((c) => c.length >= 3);
 
@@ -69,6 +70,22 @@ const findDuplicate = (entries: Iterable<Entry>, type: EntryType, title: string,
     if (s.jaccard >= PARAPHRASE.jaccard && s.overlap >= PARAPHRASE.overlap && (!best || s.jaccard > best.score)) best = { e, score: s.jaccard };
   }
   return best?.e;
+};
+
+export interface SkippedChanges {
+  update: Map<string, string[]>;
+  deprecate: Set<string>;
+}
+
+export const updateText = (op: { title?: string; content?: string; rationale?: string }): string =>
+  [op.title, op.content, op.rationale].filter(Boolean).join(" ");
+
+const sameChange = (a: string, b: string): boolean => codeSpans(a).join("\n") === codeSpans(b).join("\n") && jaccard(a, b) >= DUP_ENTRY;
+
+const skippedEarlier = (op: ProposedOp, id: string, skipped: SkippedChanges | undefined): boolean => {
+  if (op.op === "deprecate") return Boolean(skipped?.deprecate.has(id));
+  if (op.op === "update") return Boolean(skipped?.update.get(id)?.some((text) => sameChange(text, updateText(op))));
+  return false;
 };
 
 /** The same fact, in the same words or in other words. */
@@ -101,6 +118,7 @@ export const validateOps = async (args: {
   source?: EntrySource;
   /** Texts of proposals the user skipped: the same idea is not proposed again. */
   skipped?: string[];
+  skippedChanges?: SkippedChanges;
   /** Procedures seen in earlier tasks but not proposed yet: a workflow becomes a skill only once it repeats. */
   procedureCandidates?: string[];
   /** Proposals still waiting for review: a repeat of one of them confirms it. */
@@ -165,7 +183,7 @@ export const validateOps = async (args: {
         notes.push(NOT_IN_NOTES);
       }
       if ((args.skipped ?? []).some((s) => jaccard(s, `${title} ${content}`) >= DUP_ENTRY)) {
-        out.rejected.push({ op, reason: "skipped in an earlier review" });
+        out.rejected.push({ op, reason: SKIPPED_BEFORE });
         continue;
       }
       if (op.type === "procedure" && args.source !== "user") {
@@ -271,6 +289,10 @@ export const validateOps = async (args: {
     if (touched.has(target.id)) continue;
     touched.add(target.id);
     const base: Outcome = { op, id: target.id, type: target.type, title: target.title };
+    if (skippedEarlier(op, target.id, args.skippedChanges)) {
+      out.rejected.push({ ...base, reason: SKIPPED_BEFORE });
+      continue;
+    }
 
     if (op.op === "reinforce") {
       out.records.push({ v: 1, ts: now, op: "reinforce", id: target.id, src });
