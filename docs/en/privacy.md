@@ -6,7 +6,7 @@ This page describes what Archivist stores, what it passes on and to whom, and wh
 
 ## In short
 
-- **No telemetry** on any platform: Archivist sends nothing to its authors or to third parties.
+- **No telemetry** on any platform. The sections below describe what is sent for analysis and external memory.
 - **Knowledge is stored in the project** as ordinary files, JSONL and Markdown. You decide which of them go into git.
 - **Session data** — prompts, ids, token usage, digests — lives in `.archivist/.local/` and is automatically excluded from git. In Claude Code, the activity log stays outside the project, in the plugin storage, until analysis.
 - **Material for analysis** goes only to the model you already use, and only under your agent's sign-in. Archivist has no API key of its own.
@@ -54,7 +54,7 @@ Codex events have no rotation yet: keep an eye on the size of `.archivist/.local
 | Antigravity | only with `antigravity.enabled` | the sanitized task digest and relevant entries | the signed-in `agy` CLI |
 
 - The model is not called for trivial tasks. In Codex, OpenCode and Antigravity, it is not called for tasks without request text either.
-- Archivist checks proposals against the project documentation (`README.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`) locally, so as not to duplicate it. These files are not passed to the model.
+- Archivist checks proposals against project documentation locally. This step keeps the files local. See [which files are checked](how-it-works.md#lifecycle).
 - The panels work locally and do not call the model.
 
 ## External memory

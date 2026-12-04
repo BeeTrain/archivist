@@ -6,7 +6,7 @@ Archivist 保存什么、把什么发送给谁，以及分析的成本：涵盖�
 
 ## 要点
 
-- **没有遥测**，所有平台都是如此：Archivist 不会向其作者或第三方发送任何内容。
+- 所有平台均**没有遥测**。下文说明为分析和外部记忆发送的数据。
 - **知识保存在项目中**，是普通的 JSONL 和 Markdown 文件。其中哪些进入 git，由你决定。
 - **会话数据**（提示词、id、token 消耗、摘要）位于 `.archivist/.local/`，并自动从 git 中排除。在 Claude Code 中，过程日志在分析之前保存在项目之外的插件存储中。
 - **用于分析的材料**只发送给你已经在用的模型，而且只通过你的智能体的授权发送。Archivist 没有单独的 API 密钥。
@@ -54,7 +54,7 @@ Codex 的事件目前还没有轮转机制：请留意 `.archivist/.local/codex/
 | Antigravity | 仅在 `antigravity.enabled` 处于启用状态时 | 清理后的任务摘要和相关条目 | 已授权的 `agy` CLI |
 
 - 琐碎任务不会调用模型。在 Codex、OpenCode 和 Antigravity 中，没有请求文本的任务也不会调用模型。
-- Archivist 在本地把提议与项目文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`.claude/CLAUDE.md`、`CLAUDE.local.md`）比对，以免重复文档内容。这些文件不会传给模型。
+- Archivist 在本地将提议与项目文档比对。此步骤只在本地使用这些文件。详见[检查哪些文件](how-it-works.md#生命周期)。
 - 面板在本地运行，不调用模型。
 
 ## 外部记忆

@@ -135,10 +135,10 @@ function makeIo($: any, base: string): Io {
     async exists(p) {
       return await $.fs.exists(abs(p))
     },
-    async list(dir) {
+    async list(dir, kind) {
       if (!(await $.fs.exists(abs(dir)))) return []
-      const entries = (await $.fs.list(abs(dir))) as { name: string }[]
-      return entries.map((e) => e.name)
+      const entries = (await $.fs.list(abs(dir))) as { name: string; kind: string }[]
+      return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name)
     },
     mutex: {
       async claim(p) {

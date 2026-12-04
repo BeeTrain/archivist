@@ -19,7 +19,7 @@
 - Выполнение команд или кода через hooks, CLI или панели без действия пользователя.
 - Отправка проекта в облако mem0 без согласия, то есть без включения проекта в список облачной памяти.
 
-Archivist маскирует секреты по шаблонам. Это защита от случайности, а не гарантия: короткий секрет без характерного слова может пройти. Если прошёл секрет, который шаблоны должны ловить, это уязвимость. Секрет вида, для которого шаблона нет, — обычная ошибка: о нём можно сообщить в issue, с примером без настоящего секрета.
+Archivist маскирует секреты по шаблонам. Это защита от случайности, а не гарантия: короткий секрет без характерного слова может пройти. Сообщайте об утечке приватно при любом формате секрета. В примере используйте вымышленное значение.
 
 ## English
 
@@ -38,7 +38,7 @@ Do not publish details in a public issue. Send a private report through GitHub: 
 - Running commands or code through hooks, the CLI or panels without user action.
 - Sending a project to the mem0 cloud without consent, that is, without adding the project to the cloud memory list.
 
-Archivist masks secrets by pattern. This guards against accidents and is not a guarantee: a short secret without a telltale word can slip through. If a secret that the patterns are meant to catch gets through, that is a vulnerability. A kind of secret that no pattern covers is an ordinary bug: report it in an issue, with an example that contains no real secret.
+Archivist masks secrets by pattern. This guards against accidents and is not a guarantee: a short secret without a telltale word can slip through. Report secret leaks privately, regardless of the secret's format. Use a placeholder value in examples.
 
 ## 简体中文
 
@@ -57,4 +57,4 @@ Archivist masks secrets by pattern. This guards against accidents and is not a g
 - 未经用户操作，通过 hooks、CLI 或面板执行命令或代码。
 - 未经同意（即项目未加入云端记忆列表）就把项目发送到 mem0 云端。
 
-Archivist 按模式遮盖敏感信息。这只能防止意外，并非保证：不带特征词的较短敏感信息可能漏过。如果本应被模式拦住的敏感信息漏过了，这属于漏洞。没有任何模式覆盖的那类敏感信息属于普通缺陷，可以在 issue 中报告，示例中不要包含真实的敏感信息。
+Archivist 按模式遮盖敏感信息。这只能防止意外，并非保证：不带特征词的较短敏感信息可能漏过。敏感信息泄露应通过私密渠道报告，无论其格式如何。示例中请使用虚构值。

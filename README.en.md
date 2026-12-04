@@ -31,9 +31,9 @@ To add it to your agent, see [Installation](#installation). You do not need a se
 
 | What research has shown | What Archivist does |
 |---|---|
-| LLM-generated context files lower agent success by 0.5–2% and raise cost by 20–23%. The harm comes mostly from duplicating docs that already exist ([arXiv 2602.11988](https://arxiv.org/html/2602.11988v1)) | Drops what is already written in the project's README, `AGENTS.md` and `CLAUDE.md`. Most tasks produce no entries at all |
-| A codebase overview does not speed up finding the right files, and agents carry out everything written in the file (same paper) | Writes no overviews and keeps the always-loaded `core.md` within a strict budget: 60 lines and 6000 characters |
-| Good instruction files cut median time by 28.6% and output tokens by 16.6% at the same quality: the agent does not have to guess build and test commands ([arXiv 2601.20404](https://arxiv.org/html/2601.20404v2)) | Saves the exact commands that worked and the gotchas the agent has already run into |
+| In the experiments, context files raised inference cost by over 20% on average and generally did not improve task success rates ([arXiv 2602.11988](https://arxiv.org/abs/2602.11988v3)) | Drops what is already written in the project's README, `AGENTS.md` and `CLAUDE.md`. Most tasks produce no entries at all |
+| In the same study, agents followed instructions, while repository overviews did not help them find relevant files | Writes no overviews and keeps the always-loaded `core.md` within a strict budget: 60 lines and 6000 characters |
+| In a study of 124 PRs, having an `AGENTS.md` was associated with 28.6% lower median runtime and 16.6% fewer output tokens at comparable task completion ([arXiv 2601.20404](https://arxiv.org/html/2601.20404v2)) | Saves the exact commands that worked and the gotchas the agent has already run into |
 | Fully rewriting memory with an LLM leads to "context collapse": in an experiment, memory shrank from 18,282 to 122 tokens, and accuracy fell below the starting level ([ACE, arXiv 2510.04618](https://arxiv.org/html/2510.04618)) | Changes entries with targeted `add` / `update` / `reinforce` / `deprecate` operations and merges them with deterministic code, without an LLM |
 
 The full survey is in [PLAN.md](PLAN.md#13-эмпирика-что-реально-экономит-ресурсы) (in Russian).

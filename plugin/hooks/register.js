@@ -1828,6 +1828,39 @@ var withLine = (lines, line, at, max = LOG_LINES) => [...lines ?? [], `${at.toIS
 var shouldRecount = (kind) => kind !== "event";
 var countsText = (entries, queued) => entries || queued ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}` : void 0;
 
+// src/core/project-docs.ts
+var ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+var MAX_FILE_CHARS = 5e4;
+var MAX_LINKED_DOCS = 24;
+var GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+async function readProjectDocs(io, excluded) {
+  const docs = /* @__PURE__ */ new Map();
+  const read = async (path) => {
+    const text = await io.read(path);
+    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
+  };
+  for (const path of ROOT_DOCS) {
+    if (!isExcluded(path, excluded)) await read(path);
+  }
+  const readme = docs.get("README.md") ?? "";
+  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
+  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
+  const subdirectories = new Set(await io.list("docs", "dir"));
+  const checked = /* @__PURE__ */ new Map();
+  for (const path of links) {
+    const name = path.split("/").at(-1);
+    const directory = path.slice(0, -(name.length + 1));
+    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
+    let files = checked.get(directory);
+    if (!files) {
+      files = new Set(await io.list(directory, "file"));
+      checked.set(directory, files);
+    }
+    if (files.has(name)) await read(path);
+  }
+  return [...docs.values()];
+}
+
 // src/analyzer/digest.ts
 var toolLine = (t) => {
   const i = t.input;
@@ -2095,7 +2128,6 @@ var signalsText = (s) => {
 };
 
 // src/analyzer/pipeline.ts
-var DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 var TOP_K = 15;
 var toUsage = (u) => addUsage(emptyUsage(), u ?? {});
 var CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -2114,15 +2146,6 @@ var pickCandidates = (entries, seg2, edits, k2 = TOP_K) => {
   return out;
 };
 var alreadyAnalysed = async (io, segment2) => (await loadAnalyses(io)).some((a) => a.segment === segment2) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment2) || (await listProposals(io)).some((p) => p.src?.segment === segment2);
-var readDocs = async (io, excluded) => {
-  const out = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 5e4));
-  }
-  return out;
-};
 var analyzeSegment = async (args) => {
   const { io, llm, config, segment: seg2, now } = args;
   const ts = now.toISOString();
@@ -2191,6 +2214,7 @@ ${notes.slice(-24e3)}`;
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
   return withLock(io, async () => {
     if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
     const state2 = await loadState(io);
@@ -2201,7 +2225,7 @@ ${notes.slice(-24e3)}`;
       entries: state2.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
@@ -2369,10 +2393,10 @@ function makeIo($, base) {
     async exists(p) {
       return await $.fs.exists(abs(p));
     },
-    async list(dir) {
+    async list(dir, kind) {
       if (!await $.fs.exists(abs(dir))) return [];
       const entries = await $.fs.list(abs(dir));
-      return entries.map((e) => e.name);
+      return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name);
     },
     mutex: {
       async claim(p) {

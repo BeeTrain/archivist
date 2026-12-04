@@ -14,6 +14,7 @@ import { computeSignals } from "../analyzer/signals.js";
 import { readProjectSegments, transcriptDir } from "../adapters/claude/cli/transcript.js";
 import { gcCandidates, gcRecords, healthText, lint, recallText, statsText } from "../core/maintenance.js";
 import { loadMemoryCaches } from "../core/memory.js";
+import { readProjectDocs } from "../core/project-docs.js";
 import { BASELINE, compareText, summarize, toMetrics, type Baseline } from "../core/metrics.js";
 import { findRoot, nodeIo, uninstall } from "./node-io.js";
 import { scanCommands } from "./scan.js";
@@ -53,15 +54,6 @@ const MIN_CLAUDE = [2, 1, 290];
 
 const now = (): string => new Date().toISOString();
 
-const readDocs = async (io: Io): Promise<string[]> => {
-  const out: string[] = [];
-  for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md"]) {
-    const t = await io.read(p);
-    if (t) out.push(t);
-  }
-  return out;
-};
-
 const printOutcomes = (outcomes: Outcome[]): void => {
   for (const o of outcomes) {
     const what = o.op.op === "add" ? o.op.title : (o.title ?? ("id" in o.op ? o.op.id : ""));
@@ -80,7 +72,7 @@ const init = async (io: Io): Promise<void> =>
     if (!(await io.exists(PATHS.gitignore))) await io.write(PATHS.gitignore, ".local/\n");
     const config = await loadConfig(io);
     const state = await loadState(io);
-    const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readDocs(io), now: now(), source: "init" });
+    const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readProjectDocs(io, config.privacy.excludePaths), now: now(), source: "init" });
     await appendLedger(io, v.records);
     console.log(`Archivist set up in ${io.root}`);
     printOutcomes([...v.applied, ...v.rejected]);

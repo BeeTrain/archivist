@@ -102,6 +102,8 @@ const PAGES = [
   "CONTRIBUTING.md",
   "SECURITY.md",
   ".github/pull_request_template.md",
+  "docs/codex.md",
+  "docs/memory.md",
   "plugin-opencode/README.md",
   "plugin-antigravity/README.md",
   ...LANGUAGES.flatMap((lang) => docPages(lang).map((name) => `docs/${lang}/${name}`)),
@@ -113,6 +115,14 @@ const TRIPLES: Triple[] = [
 ];
 
 describe("documentation", () => {
+  it.each([
+    ["docs/codex.md", ["что-подключается", "панель-рядом-с-чатом", "подключение", "cli", "фоновый-анализ", "данные-и-приватность", "проверки-и-ограничения"]],
+    ["docs/memory.md", ["принцип-журнал--истина-память--проекция", "openviking", "mem0", "другие-системы-памяти", "настройки-и-команды", "что-дальше"]],
+  ] as const)("keeps published anchors in %s", (file, published) => {
+    const available = anchors(read(file));
+    expect(published.filter((anchor) => !available.has(anchor))).toEqual([]);
+  });
+
   it("has the same pages in every language", () => {
     for (const lang of LANGUAGES) expect(docPages(lang)).toEqual(docPages("ru"));
   });

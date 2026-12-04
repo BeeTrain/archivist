@@ -53,7 +53,7 @@ Archivist writes no codebase overviews and does not retell the documentation: th
 
    In Claude Code, analysis makes two model calls, reflect and curate. In Codex, OpenCode and Antigravity it is a single call over the digest.
 5. **Validation (validate).** Shared deterministic code:
-   - drops duplicates of ledger entries and what is already written in the project documentation: `README.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`;
+   - drops duplicates of ledger entries and facts already documented in `README.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and guides linked from `README.md` (up to 24 Markdown files in `docs/` and its immediate subdirectories);
    - does not propose again additions you have rejected;
    - checks references to project files and drops excluded paths (`privacy.excludePaths`);
    - masks secrets and truncates text that is too long;
