@@ -75,6 +75,57 @@ export const gcCandidates = async (io: Io, entries: Map<string, Entry>, days: nu
 export const gcRecords = (stale: Entry[], days: number, ts: string): LedgerRecord[] =>
   stale.map((e) => ({ v: 1, ts, op: "deprecate", id: e.id, reason: `unused for ${days} days` }));
 
+const DAY = 86_400_000;
+
+export const historyGap = async (io: Io, days: number, now: Date): Promise<string | undefined> => {
+  const records = (await loadMetrics(io))
+    .filter((m) => m?.source === "live")
+    .map((m) => Date.parse(m.ts))
+    .filter((ts) => Number.isFinite(ts) && ts <= now.getTime())
+    .sort((a, b) => a - b);
+  const first = records[0];
+  if (first === undefined) return "no task has been measured in this copy yet";
+  const watched = Math.floor((now.getTime() - first) / DAY);
+  if (watched < days) return `this copy has measured tasks for ${watched} days only, fewer than ${days}`;
+  if (now.getTime() - records.at(-1)! > Math.min(days, 7) * DAY) return "no recent tasks have been measured in this copy";
+  if (!Object.values(await loadUsage(io)).some((u) => u?.seen || u?.helpful || u?.harmful))
+    return "no task in this copy loaded an entry's rule file or judged an entry, so only running a recorded command counts as use here";
+  return undefined;
+};
+
+export interface GcReport {
+  text: string;
+  retire: Entry[];
+  refused: boolean;
+}
+
+export const gcReport = async (
+  io: Io,
+  entries: Map<string, Entry>,
+  config: Config,
+  o: { days: number; now: Date; apply: boolean; force: boolean },
+): Promise<GcReport> => {
+  const quiet = await gcCandidates(io, entries, o.days, o.now);
+  const lines = config.rules.files
+    ? []
+    : ["Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry."];
+  if (!quiet.length) return { text: [...lines, `Every entry showed a sign of use in the last ${o.days} days.`].join("\n"), retire: [], refused: false };
+  const usage = await loadUsage(io);
+  const undated = quiet.some((entry) => usage[entry.id]?.seen && !usage[entry.id]?.lastSeen);
+  const gap = await historyGap(io, o.days, o.now) ?? (undated ? "older rule-load counters in this copy have no timestamps" : undefined);
+  if (gap) lines.push(`Too little history in this copy to tell unused entries: ${gap}.`);
+  if (gap && !o.force) {
+    lines.push(
+      `${quiet.length} entries show no sign of use in ${o.days} days, but this copy may just not have seen them used, and retiring them changes the ledger everyone shares.`,
+      `${o.apply ? "Nothing retired. " : ""}--force lists them anyway; --apply --force retires them anyway.`,
+    );
+    return { text: lines.join("\n"), retire: [], refused: o.apply };
+  }
+  lines.push(...quiet.map((e) => `  \`${e.id}\` [${e.type}] ${e.title}`));
+  if (!o.apply) lines.push(`${quiet.length} entries unused for ${o.days} days. Run with --apply to retire them (they stay in the ledger).`);
+  return { text: lines.join("\n"), retire: o.apply ? quiet : [], refused: false };
+};
+
 export interface Finding {
   level: "warn" | "info";
   text: string;
@@ -160,7 +211,9 @@ export const healthText = async (io: Io, entries: Map<string, Entry>, config: Co
   const usage = await loadUsage(io);
   const met = active.filter((e) => usage[e.id]).length;
   // Stale entries have their own line: counted once, where the fix is.
-  const neverMet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const unmet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const gap = unmet.length ? await historyGap(io, 7, now) : undefined;
+  const neverMet = gap ? [] : unmet;
   const wrong = active.filter((e) => (usage[e.id]?.harmful ?? 0) > (usage[e.id]?.helpful ?? 0));
   const warnings = (await lint(io, entries, config)).filter((f) => f.level === "warn");
   const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -183,6 +236,7 @@ export const healthText = async (io: Io, entries: Map<string, Entry>, config: Co
     "## Entries in use",
     `- ${met} of ${active.length} met in a task (rule loaded, command run, or confirmed)`,
     ...(neverMet.length ? [`- never met, older than a week: ${neverMet.slice(0, 5).map((e) => `\`${e.id}\` ${e.title}`).join("; ")}${neverMet.length > 5 ? ` and ${neverMet.length - 5} more` : ""}`] : []),
+    ...(gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : []),
     ...(wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []),
   ];
   const memories = await loadMemoryCaches(io);

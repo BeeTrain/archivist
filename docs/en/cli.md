@@ -47,7 +47,7 @@ Exit codes:
 | `archivist stats` | task metrics and entry use: up to 15 entries that have a history |
 | `archivist health` | one summary: the knowledge base, analyses, failures, spending, unused entries, `lint` findings — and what to do |
 | `archivist lint` | duplicates and contradictions, stale entries, decisions without a reason, entries judged wrong more often than helpful, budget overflow |
-| `archivist gc [--days N] [--apply]` | entries with no sign of use for `N` days, 60 by default; `--apply` deprecates them |
+| `archivist gc [--days N] [--apply] [--force]` | 60 days by default. Applying with incomplete history requires `--force` |
 | `archivist render` | regenerates the platform's views from the ledger |
 | `archivist doctor` | checks Node, `.archivist/`, `config.json`, the ledger, rule budgets and stale entries; in the Claude Code profile, also the Claude Code version |
 | `archivist panel` | a local read-only web panel, see [Web panel](#web-panel) |

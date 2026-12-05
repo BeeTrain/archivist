@@ -4,7 +4,9 @@ import { PATHS } from "../src/core/io.js";
 import { appendLedger, loadState } from "../src/core/ledger.js";
 import { healthText } from "../src/core/maintenance.js";
 import { memoryCachePath } from "../src/core/memory.js";
+import { METRICS } from "../src/core/metrics.js";
 import { renderAll } from "../src/core/render.js";
+import { USAGE } from "../src/core/usage.js";
 import { config, entry, memoryIo } from "./helpers.js";
 
 const now = new Date("2026-10-23T12:00:00.000Z");
@@ -112,6 +114,8 @@ describe("health of the memory projection", () => {
     const io = memoryIo();
     const old = (id: string) => entry({ id, type: "gotcha", title: `Fact ${id}`, content: `A distinct fact number ${id}`, created: day(20) });
     await appendLedger(io, ["gk-1", "gk-2", "gk-3"].map((id) => add(old(id))));
+    io.files.set(METRICS, [day(10), day(1)].map((ts) => JSON.stringify({ ts, source: "live", toolCalls: 9 })).join("\n") + "\n");
+    io.files.set(USAGE, JSON.stringify({ "gk-0": { seen: 3, used: 0, helpful: 0, harmful: 0 } }));
     const on = await healthText(io, (await loadState(io)).entries, config(), now);
     const off = await healthText(io, (await loadState(io)).entries, ruleFilesOff(), now);
     expect(on).toContain("entries never met in a week");

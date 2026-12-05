@@ -9,7 +9,7 @@ import { redact } from "./privacy.js";
 import { truncate } from "./text.js";
 import { renderAll } from "./render.js";
 import { ENTRY_TYPES, type Entry, type EntryPatch, type EntryType, type ProposedOp, type RecordSource } from "./types.js";
-import { validateOps, type Outcome } from "./validate.js";
+import { updateText, validateOps, type Outcome, type SkippedChanges } from "./validate.js";
 
 export interface Proposal {
   /** 1-based, in the order `review` lists them; shifts as proposals are applied or skipped. */
@@ -103,27 +103,54 @@ export const applyProposals = async (io: Io, config: Config, chosen: Proposal[],
     return outcomes;
   });
 
+interface SkippedRow {
+  text: string;
+  op?: "update" | "deprecate";
+  id?: string;
+}
+
+const skippedRow = (op: ProposedOp, now: string) => {
+  if (op.op === "add") return { ts: now, text: `${op.title} ${op.content}` };
+  if (op.op === "update") return { ts: now, text: updateText(op), op: op.op, id: op.id };
+  if (op.op === "deprecate") return { ts: now, text: describeOp(op), op: op.op, id: op.id };
+  return { ts: now, text: describeOp(op) };
+};
+
 export const skipProposals = async (io: Io, chosen: Proposal[], now: string): Promise<number> =>
   withLock(io, async () => {
     const waiting = await stillWaiting(io, chosen);
     const prev = (await io.read(SKIPPED)) ?? "";
-    const lines = waiting.map((p) => JSON.stringify({ ts: now, text: p.op.op === "add" ? `${p.op.title} ${p.op.content}` : describeOp(p.op) }));
+    const lines = waiting.map((p) => JSON.stringify(skippedRow(p.op, now)));
     if (lines.length) await io.write(SKIPPED, prev + lines.join("\n") + "\n");
     for (const p of waiting) await io.remove?.(p.path);
     return waiting.length;
   });
 
-export const loadSkipped = async (io: Io): Promise<string[]> =>
+const loadSkippedRows = async (io: Io): Promise<SkippedRow[]> =>
   ((await io.read(SKIPPED)) ?? "")
     .split("\n")
     .filter(Boolean)
     .flatMap((l) => {
       try {
-        return [String((JSON.parse(l) as { text: string }).text)];
+        const row = JSON.parse(l) as SkippedRow | null;
+        return row && typeof row === "object" ? [row] : [];
       } catch {
         return [];
       }
     });
+
+export const loadSkipped = async (io: Io): Promise<string[]> =>
+  (await loadSkippedRows(io)).filter((r) => !r.op).map((r) => String(r.text));
+
+export const loadSkippedChanges = async (io: Io): Promise<SkippedChanges> => {
+  const out: SkippedChanges = { update: new Map(), deprecate: new Set() };
+  for (const r of await loadSkippedRows(io)) {
+    if (!r.id) continue;
+    if (r.op === "deprecate") out.deprecate.add(r.id);
+    if (r.op === "update") out.update.set(r.id, [...(out.update.get(r.id) ?? []), String(r.text)]);
+  }
+  return out;
+};
 
 /** A fact recorded by hand (`archivist add`, the remember and decide skills). */
 export const addEntry = async (

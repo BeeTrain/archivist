@@ -12,7 +12,7 @@ import { ENTRY_TYPES, type EntryType } from "../core/types.js";
 import { validateOps, type Outcome } from "../core/validate.js";
 import { computeSignals } from "../analyzer/signals.js";
 import { readProjectSegments, transcriptDir } from "../adapters/claude/cli/transcript.js";
-import { gcCandidates, gcRecords, healthText, lint, recallText, statsText } from "../core/maintenance.js";
+import { gcRecords, gcReport, healthText, lint, recallText, statsText } from "../core/maintenance.js";
 import { loadMemoryCaches } from "../core/memory.js";
 import { readProjectDocs } from "../core/project-docs.js";
 import { BASELINE, compareText, summarize, toMetrics, type Baseline } from "../core/metrics.js";
@@ -42,8 +42,9 @@ Usage: archivist <command> [--root <dir>]
                         measure the project's Claude Code sessions before Archivist (from their transcripts)
   stats                 recent tasks against the baseline, and how each entry fares
   health                one look at how Archivist is doing here, and what to do about it
-  gc [--days 60] [--apply]
-                        entries with no sign of use for that long; --apply retires them
+  gc [--days 60] [--apply] [--force]
+                        entries with no sign of use for that long; --apply retires them. When this copy
+                        has too little history to tell, it only says so; --force lists and retires anyway
   lint                  near-duplicates, contradictions, stale entries, decisions without a reason, budgets
   render                regenerate the rule files, index and ADRs from the ledger
   doctor                check the setup
@@ -170,30 +171,27 @@ const baseline = async (io: Io, args: string[]): Promise<void> => {
   console.log(compareText(undefined, b.summary).replace(/^No baseline yet.*\n\n/, "").replace("now (", "before ("));
 };
 
-const gc = async (io: Io, args: string[]): Promise<void> => {
-  const o = options(args);
-  const days = Number(o.days ?? 60);
-  const state = await loadState(io);
-  const quiet = await gcCandidates(io, state.entries, days, new Date());
-  if (!(await loadConfig(io)).rules.files)
-    console.log("Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry.");
-  if (!quiet.length) {
-    console.log(`Every entry showed a sign of use in the last ${days} days.`);
-    return;
+const gc = async (io: Io, args: string[]): Promise<number> => {
+  const daysArg = options(args).days ?? "60";
+  const days = typeof daysArg === "string" && /^\d+$/.test(daysArg) ? Number(daysArg) : NaN;
+  if (!Number.isSafeInteger(days) || days < 1) {
+    console.error("Usage: archivist gc [--days <positive integer>] [--apply] [--force]");
+    return 2;
   }
-  for (const e of quiet) console.log(`  \`${e.id}\` [${e.type}] ${e.title}`);
-  if (!args.includes("--apply")) {
-    console.log(`${quiet.length} entries unused for ${days} days. Run with --apply to retire them (they stay in the ledger).`);
-    return;
-  }
-  const retired = await withLock(io, async () => {
-    const entries = (await loadState(io)).entries;
-    const still = quiet.filter((e) => entries.get(e.id)?.status === "active");
-    await appendLedger(io, gcRecords(still, days, now()));
-    printRender(await renderAll(io, (await loadState(io)).entries, await loadConfig(io)));
-    return still.length;
-  });
-  console.log(`retired ${retired} entries`);
+  const apply = args.includes("--apply");
+  const check = async (): Promise<number> => {
+    const config = await loadConfig(io);
+    const report = await gcReport(io, (await loadState(io)).entries, config, {
+      days, now: new Date(), apply, force: args.includes("--force"),
+    });
+    console.log(report.text);
+    if (!report.retire.length) return report.refused ? 1 : 0;
+    await appendLedger(io, gcRecords(report.retire, days, now()));
+    printRender(await renderAll(io, (await loadState(io)).entries, config));
+    console.log(`retired ${report.retire.length} entries`);
+    return 0;
+  };
+  return apply ? withLock(io, check) : check();
 };
 
 const claudeVersion = (): number[] | undefined => {
@@ -302,8 +300,7 @@ const main = async (): Promise<number> => {
       console.log(await healthText(io, (await loadState(io)).entries, await loadConfig(io), new Date()));
       return 0;
     case "gc":
-      await gc(io, rest);
-      return 0;
+      return gc(io, rest);
     case "lint": {
       const findings = await lint(io, (await loadState(io)).entries, await loadConfig(io));
       for (const f of findings) console.log(`${f.level === "warn" ? "✘" : "·"} ${f.text}`);

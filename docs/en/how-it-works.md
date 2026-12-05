@@ -146,7 +146,7 @@ You do not have to go through the queue, and you do not need to dig into every t
 - **In Claude Code, a repeat confirms the proposal.** If a command or gotcha is proposed again while the first proposal is waiting, it is recorded automatically. Decisions and removals are not applied this way. In Codex, OpenCode and Antigravity, repeated proposals also wait for review.
 - **Lifetime.** An unprocessed proposal is deleted after 14 days or 20 analyzed tasks (`review.expireDays`, `review.expireTasks`). The deadlines are checked when analysis runs. In Claude Code, trivial tasks skipped without a model call count too. An important fact can come up again.
 
-`apply` records a proposal as is, ignoring the confidence thresholds. `skip` rejects it. A rejected addition is remembered, and an entry with similar wording is not proposed again. Rejected updates and removals can come back.
+`apply` records a proposal as is, ignoring the confidence thresholds. `skip` rejects it. A rejected addition is remembered, and an entry with similar wording is not proposed again. The same rejected update and a rejected retirement of that entry are also remembered.
 
 ## Self-checks and maintenance
 
@@ -166,7 +166,7 @@ Maintenance commands are available on all platforms:
 | `doctor` | checks the installation: Node, `.archivist/`, `config.json`, the ledger, rule budgets and stale entries |
 | `health` | one summary of how Archivist is working in the project and what to do |
 | `render` | regenerates the platform's views from the ledger |
-| `gc [--days N] [--apply]` | finds entries with no sign of use for `N` days, 60 by default. With `--apply` it deprecates them, but they stay in the ledger |
+| `gc [--days N] [--apply] [--force]` | 60 days by default. Applying with incomplete history requires `--force` |
 
 ### Usage history
 
@@ -185,7 +185,7 @@ Almost all of this history is collected by Claude Code. In Codex, OpenCode and A
 - tasks skipped as trivial, postponed by the budget or collected with analysis off write nothing;
 - only a command run in a task whose analysis started counts as use, even if the analysis ended with an error.
 
-So in a project without Claude Code, `gc` will propose deprecating almost all gotchas and procedures that have not changed for longer than the period, and the commands that were not run in analyzed tasks. The `health` advice to run `gc --days 7` covers the same entries there. Review the list before `--apply`: each copy of the project has its own history, but `gc --apply` writes to the shared ledger.
+`gc` needs old and recent measured tasks and at least one rule load or entry evaluation before recommending retirement. With insufficient history, `gc --apply` exits with code 1. `--force` lists candidates, and `--apply --force` retires them based on the available history.
 
 ## Multiple agents in one project
 

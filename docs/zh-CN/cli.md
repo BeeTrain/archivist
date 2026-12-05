@@ -47,7 +47,7 @@ Archivist 的所有平台共用一个 CLI。它操作项目的知识库和所选
 | `archivist stats` | 任务指标和条目的使用情况：最多显示 15 个有使用历史的条目 |
 | `archivist health` | 一份汇总：知识库、分析、故障、消耗、未使用的条目、`lint` 的发现，以及需要做什么 |
 | `archivist lint` | 重复和矛盾、stale 条目、缺少原因的决策、被判定为误导多于帮助的条目、超出预算 |
-| `archivist gc [--days N] [--apply]` | `N` 天内（默认 60 天）没有使用迹象的条目；`--apply` 会弃用它们 |
+| `archivist gc [--days N] [--apply] [--force]` | 默认 60 天。历史不足时，应用改动需要 `--force` |
 | `archivist render` | 根据账本重新生成平台视图 |
 | `archivist doctor` | 检查 Node、`.archivist/`、`config.json`、账本、规则预算和 stale 条目；在 Claude Code profile 下还检查其版本 |
 | `archivist panel` | 只读的本地 Web 面板，见 [Web 面板](#web-面板) |
