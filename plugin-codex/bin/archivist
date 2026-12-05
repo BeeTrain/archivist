@@ -674,17 +674,27 @@ var init_lock = __esm({
 });
 
 // src/core/capture.ts
-var safeText;
+var mentionsExcluded, safeText;
 var init_capture = __esm({
   "src/core/capture.ts"() {
     "use strict";
     init_privacy();
+    init_io();
+    mentionsExcluded = (line, excluded, root) => {
+      const excludedPath = (value) => {
+        const path = (root ? relPath(root, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+        return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+      };
+      if (!excluded.length || !line) return false;
+      if (excludedPath(line.trim())) return true;
+      for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+        if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+      }
+      return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
+    };
     safeText = (value, excluded, root, max = 6e3) => {
       if (typeof value !== "string") return "";
-      const lines = value.slice(0, 6e4).split("\n").filter((line) => !line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-        const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-        return path && isExcluded(path, excluded);
-      }));
+      const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
       return redact(lines.join("\n")).text.slice(0, max);
     };
   }
@@ -1344,24 +1354,28 @@ var init_review = __esm({
 });
 
 // src/analyzer/digest.ts
-var toolLine, digestFromMessages, digestFromSegment, sliceTask;
+var shorten, toolLine, touchesExcluded, digestFromMessages, digestFromSegment, sliceTask;
 var init_digest = __esm({
   "src/analyzer/digest.ts"() {
     "use strict";
+    init_capture();
+    init_privacy();
     init_text();
+    shorten = (text, limit) => truncate(redact(text).text, limit);
     toolLine = (t) => {
       const i = t.input;
       const target2 = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-      const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-      return `  \xB7 ${t.tool}(${truncate(target2.replace(/\s+/g, " "), 160)})${err}`;
+      const err = t.isError ? ` \u2717 ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+      return `  \xB7 ${t.tool}(${shorten(target2.replace(/\s+/g, " "), 160)})${err}`;
     };
-    digestFromMessages = (messages, maxChars = 4e4) => {
+    touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
+    digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
       const out = [];
       for (const m of messages) {
-        if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+        if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
         if (m.role === "assistant") {
-          if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-          for (const t of m.toolUses ?? []) out.push(toolLine(t));
+          if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+          for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
         }
       }
       let text = out.join("\n");
@@ -1373,11 +1387,11 @@ ${text.slice(-maxChars * 0.6)}`;
     digestFromSegment = (seg) => {
       const out = [];
       seg.prompts.forEach((p, i) => {
-        out.push(`USER: ${truncate(p.trim(), 1500)}`);
+        out.push(`USER: ${shorten(p.trim(), 1500)}`);
         const a = seg.answers[i];
-        if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+        if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
       });
-      for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
+      for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
       return out.join("\n");
     };
     sliceTask = (messages, firstPrompt, fallback = 200) => {
@@ -1565,6 +1579,7 @@ var EDIT_TOOLS, LOOK_TOOLS, LOOK_COMMAND, CORRECTION, lastStep2, head, computeSi
 var init_signals = __esm({
   "src/analyzer/signals.ts"() {
     "use strict";
+    init_privacy();
     init_types();
     EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
     LOOK_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep", "Glob", "LS"]);
@@ -1625,7 +1640,7 @@ var init_signals = __esm({
       if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}\xD7${r.times}`).join(", ")}`);
       for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` \u2192 ${f.error}` : ""}`);
       for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-      for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+      for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
       if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
       return lines.join("\n");
     };
@@ -1637,6 +1652,7 @@ var TOP_K, toUsage, CANDIDATES, readLines, writeProposal, pickCandidates, alread
 var init_pipeline = __esm({
   "src/analyzer/pipeline.ts"() {
     "use strict";
+    init_capture();
     init_io();
     init_ledger();
     init_lock();
@@ -1674,7 +1690,16 @@ var init_pipeline = __esm({
     };
     alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
     analyzeSegment = async (args) => {
-      const { io, llm, config, segment: seg, now: now2 } = args;
+      const { io, llm, config, segment, now: now2 } = args;
+      const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+      const seg = {
+        ...segment,
+        tools: segment.tools.map((tool) => ({
+          ...tool,
+          target: excluded(tool.target) ? void 0 : tool.target,
+          error: excluded(tool.error) ? void 0 : tool.error
+        }))
+      };
       const ts = now2.toISOString();
       const signals = computeSignals(seg);
       let usage = emptyUsage();
@@ -1719,7 +1744,8 @@ var init_pipeline = __esm({
           notesKind = "reflection";
         } else if (!r.ok) error = `reflect: ${r.reason}`;
       }
-      if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+      if (!notes)
+        notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), void 0, { excluded: config.privacy.excludePaths, root: io.root }) : digestFromSegment(seg);
       notes = redact(notes).text;
       if (args.reviewOnly && notes.length > 4e4) notes = `${notes.slice(0, 16e3)}
 \u2026
@@ -1730,9 +1756,10 @@ ${notes.slice(-24e3)}`;
         expired.length ? `${expired.length} unreviewed proposals expired` : "",
         remembered.note ?? ""
       ].filter(Boolean).join("; ") || void 0;
+      const measured = redact(signalsText(signals)).text;
       const c = await llm.complete({
         system: CURATE_SYSTEM,
-        prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+        prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
         maxTokens: 2500
       });
       const curateUsage = toUsage(c.usage);
@@ -1758,7 +1785,7 @@ ${notes.slice(-24e3)}`;
           skipped: await loadSkipped(io),
           procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
           pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-          groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
+          groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
         });
         if (args.reviewOnly) {
           v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));

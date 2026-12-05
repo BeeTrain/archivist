@@ -40,7 +40,7 @@ What is collected during a task:
 
 Outside the project:
 - **Claude Code** keeps in the plugin storage, in the Claude Code settings directory, the day's analysis spending, the mod log and the activity log of tasks not yet analyzed: unmasked prompts, agent answers of up to 2000 characters per turn and tool targets. A task's log is deleted after analysis or after three failed attempts. The plugin's personal settings are set in `/config`, and the mem0 key is kept in the system keychain.
-- **Antigravity** keeps in `~/.gemini/antigravity/archivist-state.json` the panel's project list (up to 30), the last project and the project directory for each of the last 200 conversations; conversation ids are stored unhashed. The file is updated on every hook event, even if analysis is off or `"enabled": false` is set.
+- **Antigravity** stores up to 30 panel projects, the last project and up to 200 hashed conversation-to-project mappings in `~/.gemini/antigravity/archivist-state.json`. With `"enabled": false`, hooks update only project information.
 
 Codex events have no rotation yet: keep an eye on the size of `.archivist/.local/codex/`.
 
@@ -69,7 +69,7 @@ For exactly what goes where, see the [External memory](memory.md#what-goes-to-me
 
 ## Secrets and excluded files
 
-Secrets are masked in collected commands and digests, in the notes for the model and in the text of entries. In Claude Code, prompts in the activity log are not masked, and a fragment of a follow-up prompt (up to 200 characters) is passed to the analysis model as is. What gets masked:
+Secrets are masked in commands, digests, signals sent to the model and entry text. Claude Code keeps the original prompts in its activity log. Masking covers:
 - API keys and tokens;
 - passwords in assignments;
 - private keys;

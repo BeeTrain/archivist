@@ -114,7 +114,7 @@ Archivist 不会修改 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、根目录的 `.
 - Antigravity 写入事件元数据，而规则只在账本中有条目时才写入。
 - OpenCode 只在账本已存在时写入规则，任务摘要则只在分析启用期间写入。
 
-如果不想让 Archivist 分析某个项目中的任务，请在 `.archivist/config.json` 中设置 `"enabled": false`。已生成的规则仍会保留，Claude Code 也会继续记录过程日志，直到下一次会话开始。
+在 `.archivist/config.json` 中设置 `"enabled": false` 可以停止收集和分析该项目的任务。Claude Code 在每轮开始和结束时重新读取设置，禁用后会丢弃当前任务。已生成的规则会保留。
 
 ## 智能体如何获取知识
 

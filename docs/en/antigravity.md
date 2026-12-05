@@ -147,7 +147,7 @@ Claude Code's settings for external memory, rate-limit windows and reports do no
 ## What is stored and what goes to the model
 
 - Without analysis, only event metadata is saved in the project, and the ids in it are hashed.
-- `~/.gemini/antigravity/archivist-state.json` locally keeps the list of registered projects (up to 30) and the project directory for each of the last 200 conversations. Conversation ids are stored there unhashed, and the file is updated on every hook event, even with `"enabled": false`.
+- The local registry `~/.gemini/antigravity/archivist-state.json` stores up to 30 projects and up to 200 hashed conversation-to-project mappings. With `"enabled": false`, hooks update only project information.
 - With analysis, the sanitized digest stays in `.archivist/.local/antigravity/` and is passed to the `agy` CLI process together with relevant knowledge. Calls use the limits of the signed-in `agy` CLI.
 - The panel works locally through the plugin's MCP server. Showing and refreshing data does not call the model. With analysis on, the same server runs analysis for queued tasks, as does the "Запустить" (Run) button.
 

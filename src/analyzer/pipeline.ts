@@ -1,4 +1,5 @@
 // Segment → signals → (gate) → reflect → curate → validate → ledger → views → report.
+import { mentionsExcluded } from "../core/capture.js";
 import type { Config } from "../core/config.js";
 import { PATHS, joinPath, type Io, type Llm } from "../core/io.js";
 import { activeEntries, appendLedger, loadState, parseLedger } from "../core/ledger.js";
@@ -66,7 +67,16 @@ export const analyzeSegment = async (args: {
   shouldCommit?: () => Promise<boolean>;
   now: Date;
 }): Promise<AnalysisResult> => {
-  const { io, llm, config, segment: seg, now } = args;
+  const { io, llm, config, segment, now } = args;
+  const excluded = (text: string | undefined) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+  const seg = {
+    ...segment,
+    tools: segment.tools.map((tool) => ({
+      ...tool,
+      target: excluded(tool.target) ? undefined : tool.target,
+      error: excluded(tool.error) ? undefined : tool.error,
+    })),
+  };
   const ts = now.toISOString();
   const signals = computeSignals(seg);
   let usage = emptyUsage();
@@ -118,7 +128,10 @@ export const analyzeSegment = async (args: {
       notesKind = "reflection";
     } else if (!r.ok) error = `reflect: ${r.reason}`;
   }
-  if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+  if (!notes)
+    notes = args.messages
+      ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), undefined, { excluded: config.privacy.excludePaths, root: io.root })
+      : digestFromSegment(seg);
   // Whatever the task touched may hold secrets: they never reach the curator, so never an entry.
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 40000) notes = `${notes.slice(0, 16000)}\n…\n${notes.slice(-24000)}`;
@@ -133,10 +146,12 @@ export const analyzeSegment = async (args: {
       .filter(Boolean)
       .join("; ") || undefined;
 
+  const measured = redact(signalsText(signals)).text;
+
   // 2. Curate: notes → ops against the relevant existing entries.
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
     maxTokens: 2500,
   });
   const curateUsage = toUsage(c.usage);
@@ -164,7 +179,7 @@ export const analyzeSegment = async (args: {
       skipped: await loadSkipped(io),
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => (JSON.parse(l) as { text: string }).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
+      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));

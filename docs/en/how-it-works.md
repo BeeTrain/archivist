@@ -114,7 +114,7 @@ Archivist does not change `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, the root `.giti
 - Antigravity writes event metadata, and rules only when the ledger has entries.
 - OpenCode writes rules only if the ledger already exists, and task digests while analysis is on.
 
-To keep Archivist from analyzing tasks in a project, set `"enabled": false` in `.archivist/config.json`. The rules already generated stay, and Claude Code keeps writing the activity log until the next session start.
+Set `"enabled": false` in `.archivist/config.json` to stop task collection and analysis for a project. Claude Code reloads the setting at turn start and completion and discards the open task when disabled. Existing rules remain.
 
 ## How the agent gets knowledge
 

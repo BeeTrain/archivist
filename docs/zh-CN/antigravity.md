@@ -147,7 +147,7 @@ Claude Code 的外部记忆、额度窗口和报告相关参数不适用于 Anti
 ## 存储的内容与发送给模型的内容
 
 - 未启用分析时，项目中只保存事件元数据，其中的标识符经过哈希处理。
-- `~/.gemini/antigravity/archivist-state.json` 在本地保存已登记项目的列表（最多 30 个），以及最近 200 个对话各自对应的项目目录。对话 id 在其中未经哈希处理，而且每次 hooks 事件都会更新这个文件，即使设置了 `"enabled": false`。
+- 本地注册表 `~/.gemini/antigravity/archivist-state.json` 保存最多 30 个项目以及最多 200 条会话 ID 哈希与项目的映射。设置 `"enabled": false` 后，hooks 只更新项目信息。
 - 启用分析时，清理后的摘要保存在 `.archivist/.local/antigravity/` 中，并与相关知识一起传给 `agy` CLI 进程。调用会消耗已授权的 `agy` CLI 的额度。
 - 面板通过插件的 MCP 服务器在本地运行。显示和刷新数据不会调用模型。启用分析时，这个服务器还会对队列中的任务运行分析，“Запустить”（运行）按钮也是如此。
 

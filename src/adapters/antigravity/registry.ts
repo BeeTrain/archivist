@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export interface WorkspaceRegistry {
-  v: 1;
+  v: 2;
   lastRoot?: string;
   projects: { root: string; updatedAt: string }[];
   conversations: Record<string, { root: string; updatedAt: string }>;
@@ -13,24 +13,29 @@ export interface WorkspaceRegistry {
 
 const MAX_PROJECTS = 30;
 const MAX_CONVERSATIONS = 200;
+const HASHED = /^[a-f0-9]{32}$/;
+
+export const hashId = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 32);
 
 export const registryPath = (): string =>
   process.env.ARCHIVIST_ANTIGRAVITY_STATE || join(homedir(), ".gemini", "antigravity", "archivist-state.json");
 
-const emptyRegistry = (): WorkspaceRegistry => ({ v: 1, projects: [], conversations: {} });
+const emptyRegistry = (): WorkspaceRegistry => ({ v: 2, projects: [], conversations: {} });
 
 export const readRegistry = async (): Promise<WorkspaceRegistry> => {
   try {
     const raw = await readFile(registryPath(), "utf8");
     const parsed = JSON.parse(raw) as Partial<WorkspaceRegistry>;
     return {
-      v: 1,
+      v: 2,
       ...(typeof parsed.lastRoot === "string" ? { lastRoot: parsed.lastRoot } : {}),
       projects: Array.isArray(parsed.projects)
         ? parsed.projects.filter((p): p is { root: string; updatedAt: string } => Boolean(p && typeof p.root === "string"))
         : [],
       conversations:
-        parsed.conversations && typeof parsed.conversations === "object" ? parsed.conversations : {},
+        parsed.v === 2 && parsed.conversations && typeof parsed.conversations === "object"
+          ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id, item]) => HASHED.test(id) && typeof item?.root === "string" && typeof item.updatedAt === "string"))
+          : {},
     };
   } catch {
     return emptyRegistry();
@@ -56,7 +61,7 @@ export const registerWorkspace = async (root: string, conversationId?: string): 
   ].slice(0, MAX_PROJECTS);
 
   if (conversationId && conversationId.trim()) {
-    reg.conversations[conversationId] = { root: abs, updatedAt: now };
+    reg.conversations[hashId(conversationId)] = { root: abs, updatedAt: now };
     const entries = Object.entries(reg.conversations).sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt));
     reg.conversations = Object.fromEntries(entries.slice(0, MAX_CONVERSATIONS));
   }
@@ -80,10 +85,8 @@ export const resolveActiveWorkspace = async (opts: { root?: string; conversation
       return { root: abs, projects: merged };
     }
   }
-  if (opts.conversationId && reg.conversations[opts.conversationId]) {
-    const mapped = reg.conversations[opts.conversationId]!.root;
-    if (existsSync(mapped)) return { root: mapped, projects };
-  }
+  const mapped = opts.conversationId ? reg.conversations[hashId(opts.conversationId)]?.root : undefined;
+  if (mapped && existsSync(mapped)) return { root: mapped, projects };
   if (reg.lastRoot && existsSync(reg.lastRoot)) {
     return { root: reg.lastRoot, projects };
   }
