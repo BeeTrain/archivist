@@ -1,0 +1,34 @@
+name: Предложение / Feature request
+description: Идея или недостающая возможность / An idea or a missing capability
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Можно писать по-русски, по-английски или по-китайски. · You can write in Russian, English or Chinese. · 可以用俄语、英语或中文填写。
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Платформы / Platforms
+      multiple: true
+      options:
+        - Claude Code
+        - Codex
+        - OpenCode
+        - Antigravity
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу это решает / What problem it solves
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Предложение / Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы / Alternatives

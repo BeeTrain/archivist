@@ -1,0 +1,66 @@
+name: Ошибка / Bug report
+description: Archivist работает не так, как описано / Archivist does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Можно писать по-русски, по-английски или по-китайски. · You can write in Russian, English or Chinese. · 可以用俄语、英语或中文填写。
+
+        **Перед отправкой** уберите промпты, личные пути и секреты. Не прикладывайте отчёты из `.archivist/.local/`: в них цитируются промпты.
+        **Before you submit**, remove prompts, personal paths and secrets. Do not attach reports from `.archivist/.local/`: they quote your prompts.
+        **提交前**请删除提示词、个人路径和敏感信息。不要附上 `.archivist/.local/` 中的报告：其中会引用你的提示词。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Платформа / Platform
+      options:
+        - Claude Code
+        - Codex
+        - OpenCode
+        - Antigravity
+    validations:
+      required: true
+  - type: input
+    id: archivist-version
+    attributes:
+      label: Версия Archivist / Archivist version
+      placeholder: x.y.z
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Версия агента / Agent version
+      placeholder: claude --version · codex --version · opencode --version
+  - type: input
+    id: os
+    attributes:
+      label: ОС / OS
+      placeholder: macOS 15 · Ubuntu 24.04 · Windows 11
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Что произошло / What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Что ожидалось / What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Вывод doctor / doctor output
+      description: "Claude Code: `archivist doctor`. Другие платформы / other platforms: `node <plugin-root>/bin/archivist doctor`"
+      render: shell

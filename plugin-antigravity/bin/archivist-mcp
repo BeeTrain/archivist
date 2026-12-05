@@ -110,9 +110,12 @@ var rawNodeIo = (root) => ({
   async exists(p) {
     return existsSync(join(root, p));
   },
-  async list(dir) {
+  async list(dir, kind) {
     try {
-      return await readdir(join(root, dir));
+      const path = join(root, dir);
+      if (!kind) return await readdir(path);
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
     } catch {
       return [];
     }
@@ -621,6 +624,39 @@ var factsForTask = async (memory, task) => {
     return { facts: [], note: `memory search failed: ${messageOf(err)}` };
   }
 };
+
+// src/core/project-docs.ts
+var ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+var MAX_FILE_CHARS = 5e4;
+var MAX_LINKED_DOCS = 24;
+var GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+async function readProjectDocs(io, excluded) {
+  const docs = /* @__PURE__ */ new Map();
+  const read = async (path) => {
+    const text = await io.read(path);
+    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
+  };
+  for (const path of ROOT_DOCS) {
+    if (!isExcluded(path, excluded)) await read(path);
+  }
+  const readme = docs.get("README.md") ?? "";
+  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
+  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
+  const subdirectories = new Set(await io.list("docs", "dir"));
+  const checked = /* @__PURE__ */ new Map();
+  for (const path of links) {
+    const name = path.split("/").at(-1);
+    const directory = path.slice(0, -(name.length + 1));
+    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
+    let files = checked.get(directory);
+    if (!files) {
+      files = new Set(await io.list(directory, "file"));
+      checked.set(directory, files);
+    }
+    if (files.has(name)) await read(path);
+  }
+  return [...docs.values()];
+}
 
 // src/core/types.ts
 var ENTRY_TYPES = ["command", "gotcha", "decision", "procedure"];
@@ -1249,7 +1285,6 @@ var signalsText = (s) => {
 };
 
 // src/analyzer/pipeline.ts
-var DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 var TOP_K = 15;
 var toUsage = (u) => addUsage(emptyUsage(), u ?? {});
 var CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -1268,15 +1303,6 @@ var pickCandidates = (entries, seg, edits, k2 = TOP_K) => {
   return out;
 };
 var alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
-var readDocs = async (io, excluded) => {
-  const out = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 5e4));
-  }
-  return out;
-};
 var analyzeSegment = async (args) => {
   const { io, llm, config, segment: seg, now } = args;
   const ts = now.toISOString();
@@ -1345,6 +1371,7 @@ ${notes.slice(-24e3)}`;
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
   return withLock(io, async () => {
     if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
     const state2 = await loadState(io);
@@ -1355,7 +1382,7 @@ ${notes.slice(-24e3)}`;
       entries: state2.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
@@ -2043,7 +2070,7 @@ var proposalView = (proposal, entries) => {
     reason: proposal.reason?.replace(/^(?:codex|opencode|antigravity|adapter): review required$/i, "\u041E\u0436\u0438\u0434\u0430\u0435\u0442 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438").replaceAll("evidence file not found:", "\u041D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0430\u044E\u0449\u0438\u0439 \u0444\u0430\u0439\u043B:") ?? null
   };
 };
-var readDocs2 = async (io) => {
+var readDocs = async (io) => {
   const out = [];
   for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md"]) {
     const t = await io.read(p);
@@ -2151,7 +2178,7 @@ var uiInit = async (rootInput) => {
       entries: state.entries,
       io,
       config,
-      docs: await readDocs2(io),
+      docs: await readDocs(io),
       now: (/* @__PURE__ */ new Date()).toISOString(),
       source: "init"
     });
@@ -2263,7 +2290,7 @@ var uiRegisterProject = async (rootInput, conversationId) => {
 // src/adapters/antigravity/mcp.ts
 var PANEL_RESOURCE_URI = "ui://archivist/panel.html";
 var PANEL_MIME_TYPE = "text/html;profile=mcp-app";
-var MCP_SERVER_VERSION = "1.9.2";
+var MCP_SERVER_VERSION = "1.9.3";
 var APP_ONLY_META = { ui: { visibility: ["app"] } };
 var MCP_TOOLS = [
   {

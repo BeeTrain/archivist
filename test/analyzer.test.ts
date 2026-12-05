@@ -100,6 +100,27 @@ const curated = JSON.stringify({
   ],
 });
 
+it.each([
+  { excluded: [], rejected: true },
+  { excluded: ["docs/ru/cli.md"], rejected: false },
+])("deduplicates a documented command only when the linked guide can be read ($rejected)", async ({ excluded, rejected }) => {
+  const command = "archivist baseline --before 2026-10-22";
+  const content = `Run \`${command}\` in the project.`;
+  const io = memoryIo({
+    "README.md": "See the [CLI guide](docs/ru/cli.md#metrics).",
+    "docs/ru/cli.md": content,
+    "docs/ru/unlinked.md": content,
+  });
+  const cfg = config();
+  cfg.privacy = { ...cfg.privacy, excludePaths: excluded };
+  const op = { op: "add", type: "command", title: "Baseline collection", content, confidence: 0.95 };
+  const llm = fakeLlm(JSON.stringify({ ops: [op] }));
+  const result = await analyzeSegment({ io, llm, config: cfg, segment: busyTask, now: new Date("2026-10-23T00:00:00Z") });
+  if (result.kind !== "done") throw new Error("expected a report");
+  expect(result.report.rejected.map(({ reason }) => reason)).toEqual(rejected ? ["already in project docs"] : []);
+  expect(result.report.applied).toHaveLength(rejected ? 0 : 1);
+});
+
 describe("analyzeSegment", () => {
   it("skips trivial tasks without calling a model", async () => {
     const llm = fakeLlm(curated, "notes");
