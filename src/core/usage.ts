@@ -13,6 +13,7 @@ export interface EntryUsage {
   helpful: number;
   harmful: number;
   lastUsed?: string;
+  lastSeen?: string;
 }
 
 export type UsageMap = Record<string, EntryUsage>;
@@ -30,7 +31,8 @@ export const saveUsage = async (io: Io, u: UsageMap): Promise<void> => io.write(
 const bump = (u: UsageMap, id: string, field: "seen" | "used" | "helpful" | "harmful", ts?: string): void => {
   const e = (u[id] ??= { seen: 0, used: 0, helpful: 0, harmful: 0 });
   e[field]++;
-  if (ts && field !== "seen") e.lastUsed = ts;
+  if (ts && field === "seen") e.lastSeen = ts;
+  else if (ts) e.lastUsed = ts;
 };
 
 const recordedCommand = (content: string): { words: string[]; takesArgs: boolean } => {
@@ -42,7 +44,10 @@ const recordedCommand = (content: string): { words: string[]; takesArgs: boolean
 const lastStep = (cmd: string): string => (cmd.split(/&&|;/).at(-1) ?? cmd).trim();
 
 const ranAs = ({ words, takesArgs }: ReturnType<typeof recordedCommand>, ran: string): boolean => {
-  if (words.length >= 2) return ran.startsWith(words.join(" "));
+  if (words.length >= 2) {
+    const prefix = words.join(" ");
+    return ran === prefix || ran.startsWith(prefix + " ");
+  }
   const [word] = words;
   return word !== undefined && (ran === word || (takesArgs && ran.startsWith(`${word} `)));
 };
@@ -69,7 +74,7 @@ export const recordUse = (
   u: UsageMap,
   args: { seen: string[]; used: string[]; feedback: Feedback[]; known: Set<string>; ts: string },
 ): string[] => {
-  for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen");
+  for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen", args.ts);
   for (const id of new Set(args.used)) if (args.known.has(id)) bump(u, id, "used", args.ts);
   for (const f of args.feedback) if (args.known.has(f.id)) bump(u, f.id, f.verdict, args.ts);
   return Object.entries(u)
@@ -80,6 +85,6 @@ export const recordUse = (
 /** Entries no task has used, confirmed or found helpful for `days`, counted from their last sign of life. */
 export const unusedFor = (entries: Entry[], u: UsageMap, days: number, now: Date): Entry[] =>
   entries.filter((e) => {
-    const last = [u[e.id]?.lastUsed, e.updated, e.created].filter(Boolean).sort().at(-1)!;
+    const last = [u[e.id]?.lastUsed, u[e.id]?.lastSeen, e.updated, e.created].filter(Boolean).sort().at(-1)!;
     return now.getTime() - new Date(last).getTime() > days * 86_400_000;
   });

@@ -14,6 +14,7 @@ import { computeSignals } from "../analyzer/signals.js";
 import { readProjectSegments, transcriptDir } from "../adapters/claude/cli/transcript.js";
 import { gcRecords, gcReport, healthText, lint, recallText, statsText } from "../core/maintenance.js";
 import { loadMemoryCaches } from "../core/memory.js";
+import { readProjectDocs } from "../core/project-docs.js";
 import { BASELINE, compareText, summarize, toMetrics, type Baseline } from "../core/metrics.js";
 import { findRoot, nodeIo, uninstall } from "./node-io.js";
 import { scanCommands } from "./scan.js";
@@ -54,15 +55,6 @@ const MIN_CLAUDE = [2, 1, 290];
 
 const now = (): string => new Date().toISOString();
 
-const readDocs = async (io: Io): Promise<string[]> => {
-  const out: string[] = [];
-  for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md"]) {
-    const t = await io.read(p);
-    if (t) out.push(t);
-  }
-  return out;
-};
-
 const printOutcomes = (outcomes: Outcome[]): void => {
   for (const o of outcomes) {
     const what = o.op.op === "add" ? o.op.title : (o.title ?? ("id" in o.op ? o.op.id : ""));
@@ -81,7 +73,7 @@ const init = async (io: Io): Promise<void> =>
     if (!(await io.exists(PATHS.gitignore))) await io.write(PATHS.gitignore, ".local/\n");
     const config = await loadConfig(io);
     const state = await loadState(io);
-    const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readDocs(io), now: now(), source: "init" });
+    const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readProjectDocs(io, config.privacy.excludePaths), now: now(), source: "init" });
     await appendLedger(io, v.records);
     console.log(`Archivist set up in ${io.root}`);
     printOutcomes([...v.applied, ...v.rejected]);
@@ -180,24 +172,26 @@ const baseline = async (io: Io, args: string[]): Promise<void> => {
 };
 
 const gc = async (io: Io, args: string[]): Promise<number> => {
-  const days = Number(options(args).days ?? 60);
-  const report = await gcReport(io, (await loadState(io)).entries, await loadConfig(io), {
-    days,
-    now: new Date(),
-    apply: args.includes("--apply"),
-    force: args.includes("--force"),
-  });
-  console.log(report.text);
-  if (!report.retire.length) return report.refused ? 1 : 0;
-  const retired = await withLock(io, async () => {
-    const entries = (await loadState(io)).entries;
-    const still = report.retire.filter((e) => entries.get(e.id)?.status === "active");
-    await appendLedger(io, gcRecords(still, days, now()));
-    printRender(await renderAll(io, (await loadState(io)).entries, await loadConfig(io)));
-    return still.length;
-  });
-  console.log(`retired ${retired} entries`);
-  return 0;
+  const daysArg = options(args).days ?? "60";
+  const days = typeof daysArg === "string" && /^\d+$/.test(daysArg) ? Number(daysArg) : NaN;
+  if (!Number.isSafeInteger(days) || days < 1) {
+    console.error("Usage: archivist gc [--days <positive integer>] [--apply] [--force]");
+    return 2;
+  }
+  const apply = args.includes("--apply");
+  const check = async (): Promise<number> => {
+    const config = await loadConfig(io);
+    const report = await gcReport(io, (await loadState(io)).entries, config, {
+      days, now: new Date(), apply, force: args.includes("--force"),
+    });
+    console.log(report.text);
+    if (!report.retire.length) return report.refused ? 1 : 0;
+    await appendLedger(io, gcRecords(report.retire, days, now()));
+    printRender(await renderAll(io, (await loadState(io)).entries, config));
+    console.log(`retired ${report.retire.length} entries`);
+    return 0;
+  };
+  return apply ? withLock(io, check) : check();
 };
 
 const claudeVersion = (): number[] | undefined => {

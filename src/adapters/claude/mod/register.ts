@@ -7,6 +7,7 @@
 //   - work that must outlive a hook's dispatch runs on `$.clock.after`; a module reload drops timers,
 //     so the open task is kept in `$.store` after every turn and picked up again on `session.start`.
 import type { On, PluginOptions } from 'claude-code'
+import { mentionsExcluded } from '../../../core/capture.js'
 import { DEFAULT_CONFIG, loadConfig, type Config } from '../../../core/config.js'
 import { PATHS, joinPath, relPath, withLocalIgnored, type Io, type Llm, type LlmReply } from '../../../core/io.js'
 import { activeEntries, loadState } from '../../../core/ledger.js'
@@ -81,7 +82,7 @@ const toolTarget = (root: string, tool: string, input: unknown, exclude: string[
   const i = (input ?? {}) as Record<string, unknown>
   const v = i.file_path ?? i.notebook_path ?? i.command ?? i.pattern ?? i.path ?? i.url
   if (typeof v !== 'string') return undefined
-  if (tool === 'Bash') return redact(truncate(v.replace(/\s+/g, ' ').trim(), 200)).text
+  if (tool === 'Bash') return mentionsExcluded(v, exclude, root) ? undefined : truncate(redact(v.replace(/\s+/g, ' ').trim()).text, 200)
   const rel = relPath(root, v)
   return isExcluded(rel, exclude) ? undefined : rel
 }
@@ -135,10 +136,10 @@ function makeIo($: any, base: string): Io {
     async exists(p) {
       return await $.fs.exists(abs(p))
     },
-    async list(dir) {
+    async list(dir, kind) {
       if (!(await $.fs.exists(abs(dir)))) return []
-      const entries = (await $.fs.list(abs(dir))) as { name: string }[]
-      return entries.map((e) => e.name)
+      const entries = (await $.fs.list(abs(dir))) as { name: string; kind: string }[]
+      return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name)
     },
     mutex: {
       async claim(p) {
@@ -193,6 +194,13 @@ function makeLlm($: any, config: Config): Llm {
 
 async function saveSegment($: any): Promise<void> {
   if (seg) await $.store.set(segKey(seg), { root, seg } satisfies StoredSegment)
+}
+
+async function dropSegment($: any): Promise<void> {
+  idle?.cancel()
+  idle = undefined
+  if (seg) await $.store.delete(segKey(seg))
+  seg = undefined
 }
 
 async function readMessages($: any): Promise<Message[]> {
@@ -502,6 +510,10 @@ export function register(on: On, options: PluginOptions): void {
       if (!key.startsWith(SEG_KEY)) continue
       const s = (await $.store.get(key)) as StoredSegment | undefined
       if (s?.root !== root) continue
+      if (!cfg.enabled) {
+        await $.store.delete(key)
+        continue
+      }
       if (key !== segKey(s.seg)) {
         await $.store.set(segKey(s.seg), s)
         await $.store.delete(key)
@@ -537,6 +549,11 @@ export function register(on: On, options: PluginOptions): void {
     }
     idle?.cancel()
     idle = undefined
+    cfg = await loadConfig(makeIo($, root))
+    if (!cfg.enabled) {
+      await dropSegment($)
+      return next(e)
+    }
     seg ??= newSegment()
     seg.prompts.push(e.text)
     return next(e)
@@ -556,7 +573,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('classic.PostToolUseFailure', async ($, e, next) => {
     if (seg && !e.is_interrupt) {
-      const ev: ToolEvent = { tool: e.tool_name, ok: false, error: redact(truncate(e.error.replace(/\s+/g, ' '), 300)).text }
+      const ev: ToolEvent = { tool: e.tool_name, ok: false, error: mentionsExcluded(e.error, cfg.privacy.excludePaths, root) ? undefined : truncate(redact(e.error.replace(/\s+/g, ' ')).text, 300) }
       const target = toolTarget(root, e.tool_name, e.tool_input, cfg.privacy.excludePaths)
       if (target) ev.target = target
       if (e.agent_id) ev.agent = e.agent_id
@@ -578,11 +595,12 @@ export function register(on: On, options: PluginOptions): void {
     const r = await next(e)
     if (e.agentId !== undefined || ownTurns.has(e.turnId)) return r
     if (seg) {
-      seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage(e.usage)) })
-      if (e.answer) seg.answers.push(truncate(e.answer, 2000))
-      await saveSegment($)
       const config = (cfg = await loadConfig(makeIo($, root)))
-      if (config.enabled) {
+      if (!config.enabled) await dropSegment($)
+      else {
+        seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage(e.usage)) })
+        if (e.answer) seg.answers.push(truncate(redact(e.answer).text, 2000))
+        await saveSegment($)
         idle?.cancel()
         idle = $.clock.after(config.analyzer.idleSeconds * 1000, async () => {
           idle = undefined

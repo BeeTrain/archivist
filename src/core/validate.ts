@@ -233,6 +233,10 @@ export const validateOps = async (args: {
         notes.push("decision without rationale");
       }
       const supersedes = (op.supersedes ?? []).filter((id) => active(id));
+      if (supersedes.some((id) => args.skippedChanges?.deprecate.has(id))) {
+        out.rejected.push({ op, reason: SKIPPED_BEFORE });
+        continue;
+      }
       const retirementNeedsReview = memoryWasShown && supersedes.length > 0;
       if (retirementNeedsReview) notes.push(RETIREMENT_REVIEW);
 
@@ -287,13 +291,13 @@ export const validateOps = async (args: {
       continue;
     }
     if (touched.has(target.id)) continue;
-    touched.add(target.id);
     const base: Outcome = { op, id: target.id, type: target.type, title: target.title };
     if (skippedEarlier(op, target.id, args.skippedChanges)) {
       out.rejected.push({ ...base, reason: SKIPPED_BEFORE });
       continue;
     }
 
+    touched.add(target.id);
     if (op.op === "reinforce") {
       out.records.push({ v: 1, ts: now, op: "reinforce", id: target.id, src });
       out.applied.push(base);

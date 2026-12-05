@@ -114,7 +114,7 @@ describe("health of the memory projection", () => {
     const io = memoryIo();
     const old = (id: string) => entry({ id, type: "gotcha", title: `Fact ${id}`, content: `A distinct fact number ${id}`, created: day(20) });
     await appendLedger(io, ["gk-1", "gk-2", "gk-3"].map((id) => add(old(id))));
-    io.files.set(METRICS, JSON.stringify({ ts: day(10), source: "live", toolCalls: 9 }) + "\n");
+    io.files.set(METRICS, [day(10), day(1)].map((ts) => JSON.stringify({ ts, source: "live", toolCalls: 9 })).join("\n") + "\n");
     io.files.set(USAGE, JSON.stringify({ "gk-0": { seen: 3, used: 0, helpful: 0, harmful: 0 } }));
     const on = await healthText(io, (await loadState(io)).entries, config(), now);
     const off = await healthText(io, (await loadState(io)).entries, ruleFilesOff(), now);

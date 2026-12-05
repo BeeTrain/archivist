@@ -81,6 +81,20 @@ describe("unused entries in a copy that may not have watched them being used", (
     expect(r.text).toContain("this copy has measured tasks for 20 days only, fewer than 60");
   });
 
+  it("gc refuses to infer absence of use from an old observation followed by silence", async () => {
+    const p = await project(judged, 80);
+    p.io.files.set(METRICS, jsonl([{ ts: day(80), source: "live", toolCalls: 9 }]));
+    const result = await gc(p, { apply: true });
+    expect(result).toMatchObject({ retire: [], refused: true });
+    expect(result.text).toContain("no recent tasks");
+  });
+
+  it("gc keeps an entry when its rule was loaded recently", async () => {
+    const p = await project({ ...judged, "gk-2": { seen: 1, used: 0, helpful: 0, harmful: 0, lastSeen: day(2) } }, 80);
+    const result = await gc(p, { apply: true });
+    expect(result.retire.map((entry) => entry.id)).toEqual(["gk-3"]);
+  });
+
   it("gc says so when this copy has measured no task at all", async () => {
     const r = await gc(await project(undefined), {});
     expect(r).toMatchObject({ retire: [], refused: false });

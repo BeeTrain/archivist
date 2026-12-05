@@ -139,7 +139,8 @@ const loadSkippedRows = async (io: Io): Promise<SkippedRow[]> =>
       }
     });
 
-export const loadSkipped = async (io: Io): Promise<string[]> => (await loadSkippedRows(io)).map((r) => String(r.text));
+export const loadSkipped = async (io: Io): Promise<string[]> =>
+  (await loadSkippedRows(io)).filter((r) => !r.op).map((r) => String(r.text));
 
 export const loadSkippedChanges = async (io: Io): Promise<SkippedChanges> => {
   const out: SkippedChanges = { update: new Map(), deprecate: new Set() };

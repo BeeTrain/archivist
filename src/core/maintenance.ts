@@ -78,14 +78,17 @@ export const gcRecords = (stale: Entry[], days: number, ts: string): LedgerRecor
 const DAY = 86_400_000;
 
 export const historyGap = async (io: Io, days: number, now: Date): Promise<string | undefined> => {
-  const first = (await loadMetrics(io))
-    .filter((m) => m.source === "live")
-    .map((m) => m.ts)
-    .sort()[0];
-  if (!first) return "no task has been measured in this copy yet";
-  const watched = Math.floor((now.getTime() - Date.parse(first)) / DAY);
+  const records = (await loadMetrics(io))
+    .filter((m) => m?.source === "live")
+    .map((m) => Date.parse(m.ts))
+    .filter((ts) => Number.isFinite(ts) && ts <= now.getTime())
+    .sort((a, b) => a - b);
+  const first = records[0];
+  if (first === undefined) return "no task has been measured in this copy yet";
+  const watched = Math.floor((now.getTime() - first) / DAY);
   if (watched < days) return `this copy has measured tasks for ${watched} days only, fewer than ${days}`;
-  if (!Object.values(await loadUsage(io)).some((u) => u.seen || u.helpful || u.harmful))
+  if (now.getTime() - records.at(-1)! > Math.min(days, 7) * DAY) return "no recent tasks have been measured in this copy";
+  if (!Object.values(await loadUsage(io)).some((u) => u?.seen || u?.helpful || u?.harmful))
     return "no task in this copy loaded an entry's rule file or judged an entry, so only running a recorded command counts as use here";
   return undefined;
 };
@@ -107,7 +110,9 @@ export const gcReport = async (
     ? []
     : ["Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry."];
   if (!quiet.length) return { text: [...lines, `Every entry showed a sign of use in the last ${o.days} days.`].join("\n"), retire: [], refused: false };
-  const gap = await historyGap(io, o.days, o.now);
+  const usage = await loadUsage(io);
+  const undated = quiet.some((entry) => usage[entry.id]?.seen && !usage[entry.id]?.lastSeen);
+  const gap = await historyGap(io, o.days, o.now) ?? (undated ? "older rule-load counters in this copy have no timestamps" : undefined);
   if (gap) lines.push(`Too little history in this copy to tell unused entries: ${gap}.`);
   if (gap && !o.force) {
     lines.push(

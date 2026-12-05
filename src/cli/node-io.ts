@@ -21,9 +21,12 @@ const rawNodeIo = (root: string): Io => ({
   async exists(p) {
     return existsSync(join(root, p));
   },
-  async list(dir) {
+  async list(dir, kind) {
     try {
-      return await readdir(join(root, dir));
+      const path = join(root, dir);
+      if (!kind) return await readdir(path);
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
     } catch {
       return [];
     }
