@@ -1,12 +1,12 @@
 // Segment → signals → (gate) → reflect → curate → validate → ledger → views → report.
 import { mentionsExcluded } from "../core/capture.js";
 import type { Config } from "../core/config.js";
+import { readProjectDocs } from "../core/docs.js";
 import { PATHS, joinPath, type Io, type Llm } from "../core/io.js";
 import { activeEntries, appendLedger, loadState, parseLedger } from "../core/ledger.js";
 import { withLock } from "../core/lock.js";
 import { factsForTask, type MemoryReader } from "../core/memory-search.js";
 import { redact } from "../core/privacy.js";
-import { readProjectDocs } from "../core/project-docs.js";
 import { groupAreas, renderAll } from "../core/render.js";
 import { appendAnalysis, appendMetrics, loadAnalyses, loadMetrics, toMetrics } from "../core/metrics.js";
 import { commandsUsed, loadUsage, recordUse, saveUsage } from "../core/usage.js";

@@ -82,9 +82,12 @@ export const chooseMemory = (args: { options: MemoryOptions; project: string; en
   const problem = options.url ? addressProblem(options.url) : undefined;
   if (problem) return { kind: "none", why: problem };
   const cloud = isMem0Cloud(options.url);
+  const address = cloud && options.url ? parsedUrl(options.url) : undefined;
+  if (address && address.protocol !== "https:") return { kind: "none", why: "Use an https:// address for mem0 cloud." };
+  if (address) address.hostname = address.hostname.replace(/\.+$/, "");
   const key = options.apiKey || (cloud ? envKey?.trim() || undefined : undefined);
   if (cloud && !key) return { kind: "none", why: "mem0 cloud is chosen, but it has no key: set the mem0 API key in /config, or MEM0_API_KEY in the environment." };
-  return { kind: "mem0", base: options.url || MEM0_CLOUD_URL, cloud, key, allowed: !cloud || cloudAllowedBy(project, options.cloudProjects) !== undefined };
+  return { kind: "mem0", base: address?.href ?? (options.url || MEM0_CLOUD_URL), cloud, key, allowed: !cloud || cloudAllowedBy(project, options.cloudProjects) !== undefined };
 };
 
 export const memoryWhere = (choice: MemoryChoice): string => {

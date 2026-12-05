@@ -40,6 +40,8 @@ External memory 的选项：
 
 ## 云端需经你同意
 
+mem0 云端需要使用 `https://`。主机名大小写和末尾的 DNS 点不会影响项目的授权检查。
+
 只有你加入的项目，其知识才会发送到 mem0 云端：
 - `/archivist memory on` 把当前项目加入列表；
 - `/archivist memory off` 把它从列表中移除。

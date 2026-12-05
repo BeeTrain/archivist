@@ -4,7 +4,8 @@ import { basename, resolve } from "node:path";
 import { findRoot, nodeIo } from "../../cli/node-io.js";
 import { scanCommands } from "../../cli/scan.js";
 import { DEFAULT_CONFIG, loadConfig } from "../../core/config.js";
-import { PATHS, type Io } from "../../core/io.js";
+import { readProjectDocs } from "../../core/docs.js";
+import { PATHS } from "../../core/io.js";
 import { activeEntries, appendLedger, loadState } from "../../core/ledger.js";
 import { withLock } from "../../core/lock.js";
 import { lint } from "../../core/maintenance.js";
@@ -111,15 +112,6 @@ const proposalView = (proposal: Proposal, entries: Map<string, Entry>): SidecarP
         ?.replace(/^(?:codex|opencode|antigravity|adapter): review required$/i, "Ожидает проверки")
         .replaceAll("evidence file not found:", "Не найден подтверждающий файл:") ?? null,
   };
-};
-
-const readDocs = async (io: Io): Promise<string[]> => {
-  const out: string[] = [];
-  for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md"]) {
-    const t = await io.read(p);
-    if (t) out.push(t);
-  }
-  return out;
 };
 
 export const uiSnapshot = async (opts: {
@@ -234,7 +226,7 @@ export const uiInit = async (rootInput: string): Promise<{ root: string; added: 
       entries: state.entries,
       io,
       config,
-      docs: await readDocs(io),
+      docs: await readProjectDocs(io, config.privacy.excludePaths),
       now: new Date().toISOString(),
       source: "init",
     });

@@ -27,6 +27,14 @@ export const memoryIo = (files: Record<string, string> = {}, dirs: string[] = []
       const names = [...new Set(paths.map((path) => path.slice(prefix.length).split("/")[0]!))];
       return kind ? names.filter((name) => kind === "file" ? map.has(prefix + name) : !map.has(prefix + name)) : names;
     },
+    async entries(dir) {
+      const kinds = new Map<string, boolean>();
+      for (const key of under(dir)) {
+        const [name, ...rest] = key.slice(dir.length + 1).split("/");
+        kinds.set(name!, kinds.get(name!) || rest.length > 0 || empty.has(key));
+      }
+      return [...kinds].map(([name, isDir]) => ({ name, dir: isDir }));
+    },
     async remove(p) {
       map.delete(p);
     },

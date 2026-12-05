@@ -1558,7 +1558,7 @@ var MEM0_CLOUD_URL = "https://api.mem0.ai";
 var isMem0Cloud = (address) => {
   if (!address.trim()) return true;
   try {
-    const host = new URL(address.trim()).hostname;
+    const host = new URL(address.trim()).hostname.toLowerCase().replace(/\.+$/, "");
     return host === "mem0.ai" || host.endsWith(".mem0.ai");
   } catch {
     return false;
@@ -1790,9 +1790,12 @@ var chooseMemory = (args) => {
   const problem = options.url ? addressProblem(options.url) : void 0;
   if (problem) return { kind: "none", why: problem };
   const cloud = isMem0Cloud(options.url);
+  const address = cloud && options.url ? parsedUrl(options.url) : void 0;
+  if (address && address.protocol !== "https:") return { kind: "none", why: "Use an https:// address for mem0 cloud." };
+  if (address) address.hostname = address.hostname.replace(/\.+$/, "");
   const key = options.apiKey || (cloud ? envKey?.trim() || void 0 : void 0);
   if (cloud && !key) return { kind: "none", why: "mem0 cloud is chosen, but it has no key: set the mem0 API key in /config, or MEM0_API_KEY in the environment." };
-  return { kind: "mem0", base: options.url || MEM0_CLOUD_URL, cloud, key, allowed: !cloud || cloudAllowedBy(project, options.cloudProjects) !== void 0 };
+  return { kind: "mem0", base: address?.href ?? (options.url || MEM0_CLOUD_URL), cloud, key, allowed: !cloud || cloudAllowedBy(project, options.cloudProjects) !== void 0 };
 };
 var memoryWhere = (choice) => {
   if (choice.kind === "openviking") return choice.server;
@@ -1903,38 +1906,64 @@ var withLine = (lines, line, at, max = LOG_LINES) => [...lines ?? [], `${at.toIS
 var shouldRecount = (kind) => kind !== "event";
 var countsText = (entries, queued) => entries || queued ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}` : void 0;
 
-// src/core/project-docs.ts
-var ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
-var MAX_FILE_CHARS = 5e4;
-var MAX_LINKED_DOCS = 24;
-var GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
-async function readProjectDocs(io, excluded) {
-  const docs = /* @__PURE__ */ new Map();
-  const read = async (path) => {
-    const text = await io.read(path);
-    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
-  };
-  for (const path of ROOT_DOCS) {
-    if (!isExcluded(path, excluded)) await read(path);
-  }
-  const readme = docs.get("README.md") ?? "";
-  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
-  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
-  const subdirectories = new Set(await io.list("docs", "dir"));
-  const checked = /* @__PURE__ */ new Map();
-  for (const path of links) {
-    const name = path.split("/").at(-1);
-    const directory = path.slice(0, -(name.length + 1));
-    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
-    let files = checked.get(directory);
-    if (!files) {
-      files = new Set(await io.list(directory, "file"));
-      checked.set(directory, files);
+// src/core/docs.ts
+var PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
+var DOCS_DIR = "docs";
+var SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
+var DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
+var isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
+var byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+var readOrSkip = (io, path) => io.read(path, DOCS_LIMITS.fileChars * 3).catch(() => void 0);
+var README_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+var readProjectDocs = async (io, excluded) => {
+  const out = [];
+  let total = 0;
+  const priority = /* @__PURE__ */ new Set();
+  for (const path of PROJECT_DOCS) {
+    if (isExcluded(path, excluded)) continue;
+    const text = (await readOrSkip(io, path))?.slice(0, Math.min(DOCS_LIMITS.fileChars, DOCS_LIMITS.totalChars - total));
+    if (!text) continue;
+    out.push(text);
+    total += text.length;
+    if (path === "README.md") {
+      for (const match of text.matchAll(README_LINK)) {
+        const guide = match[1];
+        priority.add(guide);
+        priority.add(guide.slice(0, guide.lastIndexOf("/")));
+      }
     }
-    if (files.has(name)) await read(path);
+    if (total >= DOCS_LIMITS.totalChars) return out;
   }
-  return [...docs.values()];
-}
+  if (!(await io.list("", "dir").catch(() => [])).includes(DOCS_DIR)) return out;
+  const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
+  const folders = [{ dir: DOCS_DIR, depth: 1 }];
+  let listings = 0;
+  let reads = 0;
+  for (let next = folders.shift(); next; next = folders.shift()) {
+    if (isExcluded(next.dir, wholeFolders)) continue;
+    if (listings++ >= DOCS_LIMITS.listings) break;
+    const dir = next.dir;
+    const entries = (await io.entries(dir).catch(() => [])).sort(
+      (a, b) => Number(priority.has(joinPath(dir, b.name))) - Number(priority.has(joinPath(dir, a.name))) || byName(a, b)
+    );
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const path = joinPath(next.dir, entry.name);
+      if (entry.dir) {
+        if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
+        continue;
+      }
+      if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
+      if (reads++ >= DOCS_LIMITS.reads) return out;
+      const text = await readOrSkip(io, path);
+      if (!text || text.length > DOCS_LIMITS.fileChars) continue;
+      if (total + text.length > DOCS_LIMITS.totalChars) return out;
+      out.push(text);
+      total += text.length;
+    }
+  }
+  return out;
+};
 
 // src/analyzer/digest.ts
 var shorten = (text, limit) => truncate(redact(text).text, limit);
@@ -2468,8 +2497,14 @@ function makeIo($, base) {
   const abs = (p) => joinPath(base, p);
   return withLocalIgnored({
     root: base,
-    async read(p) {
-      return await $.fs.exists(abs(p)) ? await $.fs.read(abs(p)) : void 0;
+    async read(p, maxBytes) {
+      const file = abs(p);
+      if (!await $.fs.exists(file)) return void 0;
+      if (maxBytes !== void 0) {
+        const info = await $.fs.stat(file);
+        if (info.kind !== "file" || info.isLink || info.size > maxBytes) return void 0;
+      }
+      return await $.fs.read(file);
     },
     async write(p, text) {
       await $.fs.write(abs(p), text);
@@ -2487,6 +2522,14 @@ function makeIo($, base) {
       if (!await $.fs.exists(abs(dir))) return [];
       const entries = await $.fs.list(abs(dir));
       return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name);
+    },
+    async entries(dir) {
+      try {
+        const entries = await $.fs.list(abs(dir));
+        return entries.filter((e) => e.kind === "file" || e.kind === "dir").map((e) => ({ name: e.name, dir: e.kind === "dir" }));
+      } catch {
+        return [];
+      }
     },
     mutex: {
       async claim(p) {

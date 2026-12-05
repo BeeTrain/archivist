@@ -102,8 +102,8 @@ const curated = JSON.stringify({
 
 it.each([
   { excluded: [], rejected: true },
-  { excluded: ["docs/ru/cli.md"], rejected: false },
-])("deduplicates a documented command only when the linked guide can be read ($rejected)", async ({ excluded, rejected }) => {
+  { excluded: ["docs/ru/**"], rejected: false },
+])("deduplicates a documented command only when its guides can be read ($rejected)", async ({ excluded, rejected }) => {
   const command = "archivist baseline --before 2026-10-22";
   const content = `Run \`${command}\` in the project.`;
   const io = memoryIo({
@@ -266,6 +266,19 @@ describe("reading memory for the curator", () => {
     const r = await analyzeSegment({ io: memoryIo(), llm, config: config(), segment: task, messages, memory: unrelated, now });
     if (r.kind !== "done") throw new Error("expected a report");
     expect(r.report.applied.map((o) => o.title)).toEqual(["Unit tests"]);
+  });
+
+  it("leaves out what docs/ already says, unless privacy excludes that file", async () => {
+    const op = { op: "add", type: "command", title: "Unit tests", content: "`npm run test:unit`, not `npm test`", confidence: 0.95 };
+    const docs = { "docs/guide/testing.md": "# Testing\n\nRun `npm run test:unit`, not `npm test`: the plain script is the e2e suite.\n" };
+    const read = await analyzeSegment({ io: memoryIo(docs), llm: replying(op), config: config(), segment: task, messages, memory: unrelated, now });
+    if (read.kind !== "done") throw new Error("expected a report");
+    expect(read.report.applied).toEqual([]);
+    expect(read.report.rejected).toMatchObject([{ reason: "already in project docs" }]);
+    const hidden = { ...config(), privacy: { excludePaths: ["docs/guide/**"] } };
+    const skipped = await analyzeSegment({ io: memoryIo(docs), llm: replying(op), config: hidden, segment: task, messages, memory: unrelated, now });
+    if (skipped.kind !== "done") throw new Error("expected a report");
+    expect(skipped.report.applied.map((o) => o.title)).toEqual(["Unit tests"]);
   });
 
   it("applies a change that only rewords an entry the curator was shown", async () => {

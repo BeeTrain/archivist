@@ -558,7 +558,7 @@ var init_privacy = __esm({
 
 // src/cli/node-io.ts
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 var nodeIo, rawNodeIo, findRoot, GENERATED_MARK, uninstall;
 var init_node_io = __esm({
@@ -568,9 +568,14 @@ var init_node_io = __esm({
     nodeIo = (root, target2 = "claude") => withLocalIgnored({ ...rawNodeIo(root), target: target2 });
     rawNodeIo = (root) => ({
       root,
-      async read(p) {
+      async read(p, maxBytes) {
         try {
-          return await readFile(join(root, p), "utf8");
+          const file = join(root, p);
+          if (maxBytes !== void 0) {
+            const info = await lstat(file);
+            if (!info.isFile() || info.size > maxBytes) return void 0;
+          }
+          return await readFile(file, "utf8");
         } catch {
           return void 0;
         }
@@ -588,6 +593,14 @@ var init_node_io = __esm({
           if (!kind) return await readdir(path);
           const entries = await readdir(path, { withFileTypes: true });
           return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
+        } catch {
+          return [];
+        }
+      },
+      async entries(dir) {
+        try {
+          const entries = await readdir(join(root, dir), { withFileTypes: true });
+          return entries.filter((entry) => entry.isFile() || entry.isDirectory()).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
         } catch {
           return [];
         }
@@ -730,6 +743,73 @@ var init_types = __esm({
   }
 });
 
+// src/core/docs.ts
+var PROJECT_DOCS, DOCS_DIR, SKIPPED_DOC_DIRS, DOCS_LIMITS, isMarkdown, byName, readOrSkip, README_LINK, readProjectDocs;
+var init_docs = __esm({
+  "src/core/docs.ts"() {
+    "use strict";
+    init_io();
+    init_privacy();
+    PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
+    DOCS_DIR = "docs";
+    SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
+    DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
+    isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
+    byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    readOrSkip = (io, path) => io.read(path, DOCS_LIMITS.fileChars * 3).catch(() => void 0);
+    README_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+    readProjectDocs = async (io, excluded) => {
+      const out = [];
+      let total = 0;
+      const priority = /* @__PURE__ */ new Set();
+      for (const path of PROJECT_DOCS) {
+        if (isExcluded(path, excluded)) continue;
+        const text = (await readOrSkip(io, path))?.slice(0, Math.min(DOCS_LIMITS.fileChars, DOCS_LIMITS.totalChars - total));
+        if (!text) continue;
+        out.push(text);
+        total += text.length;
+        if (path === "README.md") {
+          for (const match of text.matchAll(README_LINK)) {
+            const guide = match[1];
+            priority.add(guide);
+            priority.add(guide.slice(0, guide.lastIndexOf("/")));
+          }
+        }
+        if (total >= DOCS_LIMITS.totalChars) return out;
+      }
+      if (!(await io.list("", "dir").catch(() => [])).includes(DOCS_DIR)) return out;
+      const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
+      const folders = [{ dir: DOCS_DIR, depth: 1 }];
+      let listings = 0;
+      let reads = 0;
+      for (let next = folders.shift(); next; next = folders.shift()) {
+        if (isExcluded(next.dir, wholeFolders)) continue;
+        if (listings++ >= DOCS_LIMITS.listings) break;
+        const dir = next.dir;
+        const entries = (await io.entries(dir).catch(() => [])).sort(
+          (a, b) => Number(priority.has(joinPath(dir, b.name))) - Number(priority.has(joinPath(dir, a.name))) || byName(a, b)
+        );
+        for (const entry of entries) {
+          if (entry.name.startsWith(".")) continue;
+          const path = joinPath(next.dir, entry.name);
+          if (entry.dir) {
+            if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
+            continue;
+          }
+          if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
+          if (reads++ >= DOCS_LIMITS.reads) return out;
+          const text = await readOrSkip(io, path);
+          if (!text || text.length > DOCS_LIMITS.fileChars) continue;
+          if (total + text.length > DOCS_LIMITS.totalChars) return out;
+          out.push(text);
+          total += text.length;
+        }
+      }
+      return out;
+    };
+  }
+});
+
 // src/core/memory.ts
 var messageOf, memoryCachePath, loadMemoryCaches;
 var init_memory = __esm({
@@ -822,47 +902,6 @@ var init_memory_search = __esm({
         return { facts: [], note: `memory search failed: ${messageOf(err)}` };
       }
     };
-  }
-});
-
-// src/core/project-docs.ts
-async function readProjectDocs(io, excluded) {
-  const docs = /* @__PURE__ */ new Map();
-  const read = async (path) => {
-    const text = await io.read(path);
-    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
-  };
-  for (const path of ROOT_DOCS) {
-    if (!isExcluded(path, excluded)) await read(path);
-  }
-  const readme = docs.get("README.md") ?? "";
-  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
-  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
-  const subdirectories = new Set(await io.list("docs", "dir"));
-  const checked = /* @__PURE__ */ new Map();
-  for (const path of links) {
-    const name = path.split("/").at(-1);
-    const directory = path.slice(0, -(name.length + 1));
-    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
-    let files = checked.get(directory);
-    if (!files) {
-      files = new Set(await io.list(directory, "file"));
-      checked.set(directory, files);
-    }
-    if (files.has(name)) await read(path);
-  }
-  return [...docs.values()];
-}
-var ROOT_DOCS, MAX_FILE_CHARS, MAX_LINKED_DOCS, GUIDE_LINK;
-var init_project_docs = __esm({
-  "src/core/project-docs.ts"() {
-    "use strict";
-    init_io();
-    init_privacy();
-    ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
-    MAX_FILE_CHARS = 5e4;
-    MAX_LINKED_DOCS = 24;
-    GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
   }
 });
 
@@ -1699,12 +1738,12 @@ var init_pipeline = __esm({
   "src/analyzer/pipeline.ts"() {
     "use strict";
     init_capture();
+    init_docs();
     init_io();
     init_ledger();
     init_lock();
     init_memory_search();
     init_privacy();
-    init_project_docs();
     init_render();
     init_metrics();
     init_usage();
@@ -2868,6 +2907,7 @@ var init_main = __esm({
   async "src/cli/main.ts"() {
     "use strict";
     init_config();
+    init_docs();
     init_io();
     init_ledger();
     init_lock();
@@ -2880,7 +2920,6 @@ var init_main = __esm({
     init_transcript();
     init_maintenance();
     init_memory();
-    init_project_docs();
     init_metrics();
     init_node_io();
     init_scan();

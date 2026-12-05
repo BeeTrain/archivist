@@ -40,6 +40,8 @@ Entries in the mem0 cloud are found by the recall of the mem0 plugins for Claude
 
 ## Cloud — only with consent
 
+Use `https://` for mem0 cloud. The consent check treats uppercase hostnames and hostnames with a trailing DNS dot the same way.
+
 Only the knowledge of projects you have enabled goes to the mem0 cloud:
 - `/archivist memory on` adds the current project to the list;
 - `/archivist memory off` removes it from there.

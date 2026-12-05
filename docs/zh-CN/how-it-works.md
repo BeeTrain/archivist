@@ -53,7 +53,7 @@ Archivist 不写代码库概览，也不复述文档：这些内容不会让智�
 
    在 Claude Code 中，分析调用模型两次：reflect 和 curate。在 Codex、OpenCode 和 Antigravity 中，则是基于摘要的一次调用。
 5. **校验（validate）**：通用的确定性代码会：
-   - 丢弃与账本条目重复的内容，以及 `README.md`、`AGENTS.md`、`CLAUDE.md`、`.claude/CLAUDE.md`、`CLAUDE.local.md` 和 `README.md` 链接的指南中已记录的事实（最多检查 `docs/` 及其直接子目录下的 24 个 Markdown 文件）；
+   - 丢弃与账本条目、根目录说明、README 和 `docs/` 中 Markdown 文档重复的事实。优先检查 README 链接的指南。`docs/` 中的隐藏路径、排除项和符号链接会被跳过。文本总量上限为 300,000 字符；
    - 不再提出你已经拒绝过的新增；
    - 检查对项目文件的引用，并丢弃被排除的路径（`privacy.excludePaths`）；
    - 遮盖敏感信息，并截断过长的文本；

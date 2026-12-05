@@ -2,6 +2,7 @@
 // project up, records and reviews knowledge by hand, and checks the setup.
 import { execFileSync } from "node:child_process";
 import { DEFAULT_CONFIG, loadConfig } from "../core/config.js";
+import { readProjectDocs } from "../core/docs.js";
 import { PATHS, targetPaths, type Io } from "../core/io.js";
 import { activeEntries, appendLedger, loadState } from "../core/ledger.js";
 import { withLock } from "../core/lock.js";
@@ -14,7 +15,6 @@ import { computeSignals } from "../analyzer/signals.js";
 import { readProjectSegments, transcriptDir } from "../adapters/claude/cli/transcript.js";
 import { gcRecords, gcReport, healthText, lint, recallText, statsText } from "../core/maintenance.js";
 import { loadMemoryCaches } from "../core/memory.js";
-import { readProjectDocs } from "../core/project-docs.js";
 import { BASELINE, compareText, summarize, toMetrics, type Baseline } from "../core/metrics.js";
 import { findRoot, nodeIo, uninstall } from "./node-io.js";
 import { scanCommands } from "./scan.js";

@@ -118,8 +118,14 @@ function makeIo($: any, base: string): Io {
   const abs = (p: string) => joinPath(base, p)
   return withLocalIgnored({
     root: base,
-    async read(p) {
-      return (await $.fs.exists(abs(p))) ? await $.fs.read(abs(p)) : undefined
+    async read(p, maxBytes) {
+      const file = abs(p)
+      if (!(await $.fs.exists(file))) return undefined
+      if (maxBytes !== undefined) {
+        const info = await $.fs.stat(file)
+        if (info.kind !== 'file' || info.isLink || info.size > maxBytes) return undefined
+      }
+      return await $.fs.read(file)
     },
     async write(p, text) {
       // $.fs.write creates missing directories itself.
@@ -140,6 +146,14 @@ function makeIo($: any, base: string): Io {
       if (!(await $.fs.exists(abs(dir)))) return []
       const entries = (await $.fs.list(abs(dir))) as { name: string; kind: string }[]
       return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name)
+    },
+    async entries(dir) {
+      try {
+        const entries = (await $.fs.list(abs(dir))) as { name: string; kind: string }[]
+        return entries.filter((e) => e.kind === 'file' || e.kind === 'dir').map((e) => ({ name: e.name, dir: e.kind === 'dir' }))
+      } catch {
+        return []
+      }
     },
     mutex: {
       async claim(p) {
