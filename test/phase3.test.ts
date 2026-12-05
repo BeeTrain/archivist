@@ -8,8 +8,9 @@ import { appendLedger, loadState } from "../src/core/ledger.js";
 import { gcCandidates, lint, recallText, statsText } from "../src/core/maintenance.js";
 import { BASELINE, compareText, loadMetrics, summarize, toMetrics } from "../src/core/metrics.js";
 import { renderAll, renderViews, skillPath } from "../src/core/render.js";
-import { listProposals } from "../src/core/review.js";
+import { listProposals, pick, skipProposals } from "../src/core/review.js";
 import { commandsUsed, loadUsage, recordUse, type UsageMap } from "../src/core/usage.js";
+import type { ToolEvent } from "../src/core/types.js";
 import { validateOps } from "../src/core/validate.js";
 import { config, entry, memoryIo, segment } from "./helpers.js";
 
@@ -63,6 +64,20 @@ describe("usage and self-correction", () => {
     expect(commandsUsed([cmd], [{ tool: "Bash", ok: true, target: "pnpm lint" }])).toEqual([]);
   });
 
+  it("counts a one-word command when the task ran exactly it, or gave it the argument its placeholder asks for", () => {
+    const make = entry({ id: "cmd-make", type: "command", title: "Build", content: "Build with `make`" });
+    const pytest = entry({ id: "cmd-pytest", type: "command", title: "Tests", content: "Run `pytest <path>` for one module" });
+    const ran = (target: string, ok = true): ToolEvent[] => [{ tool: "Bash", ok, target }];
+    expect(commandsUsed([make], ran("make"))).toEqual(["cmd-make"]);
+    expect(commandsUsed([make], ran("cd app && make "))).toEqual(["cmd-make"]);
+    expect(commandsUsed([make], ran("make deploy"))).toEqual([]);
+    expect(commandsUsed([make], ran("makepkg"))).toEqual([]);
+    expect(commandsUsed([make], ran("make", false))).toEqual([]);
+    expect(commandsUsed([pytest], ran("pytest tests/test_api.py"))).toEqual(["cmd-pytest"]);
+    expect(commandsUsed([pytest], ran("pytest"))).toEqual(["cmd-pytest"]);
+    expect(commandsUsed([pytest], ran("pytester run"))).toEqual([]);
+  });
+
   it("flags an entry judged wrong more often than helpful", () => {
     const u: UsageMap = {};
     const known = new Set(["cmd-a"]);
@@ -93,6 +108,34 @@ describe("usage and self-correction", () => {
     const deprecations = (await listProposals(io)).filter((p) => p.op.op === "deprecate");
     expect(deprecations).toHaveLength(1);
     expect(deprecations[0]!.reason).toBe("judged wrong in 2 tasks, helpful in 0");
+  });
+
+  it("does not bring back an update or a removal of an entry the user skipped, but proposes a different update", async () => {
+    const io = memoryIo({ "package.json": "{}" });
+    await appendLedger(io, [add({ ...cmd, evidence: [{ file: "package.json" }] })]);
+    const reply = { summary: "", ops: [{ op: "update", id: "cmd-a", content: "Run `pnpm vitest run --dir <path>`", confidence: 0.6 }], feedback: [{ id: "cmd-a", verdict: "harmful" }] };
+    const llm: Llm = {
+      async complete() {
+        return { ok: true, text: JSON.stringify(reply), usage: {} };
+      },
+    };
+    const task = segment([
+      { tool: "Bash", target: "pnpm vitest run src/x", ok: false, error: "no vitest" },
+      { tool: "Edit", target: "src/x.ts", ok: true },
+    ]);
+    const analyse = (i: number) => analyzeSegment({ io, llm, config: config(), segment: { ...task, id: `seg${i}` }, now: new Date(Date.parse(ts) + i * 60_000) });
+    await analyse(0);
+    await analyse(1);
+    expect((await listProposals(io)).map((p) => p.op.op).sort()).toEqual(["deprecate", "update", "update"]);
+    await skipProposals(io, pick(await listProposals(io), "all"), ts);
+    await analyse(2);
+    await analyse(3);
+    expect(await listProposals(io)).toEqual([]);
+    expect((await loadUsage(io))["cmd-a"]).toMatchObject({ harmful: 4 });
+
+    reply.ops[0]!.content = "Run `pnpm vitest run --project unit <path>`";
+    await analyse(4);
+    expect((await listProposals(io)).map((p) => p.op)).toEqual([expect.objectContaining({ op: "update", id: "cmd-a", content: reply.ops[0]!.content })]);
   });
 });
 

@@ -1,4 +1,5 @@
 // Segment → signals → (gate) → reflect → curate → validate → ledger → views → report.
+import { mentionsExcluded } from "../core/capture.js";
 import type { Config } from "../core/config.js";
 import { readProjectDocs } from "../core/docs.js";
 import { PATHS, joinPath, type Io, type Llm } from "../core/io.js";
@@ -9,7 +10,7 @@ import { redact } from "../core/privacy.js";
 import { groupAreas, renderAll } from "../core/render.js";
 import { appendAnalysis, appendMetrics, loadAnalyses, loadMetrics, toMetrics } from "../core/metrics.js";
 import { commandsUsed, loadUsage, recordUse, saveUsage } from "../core/usage.js";
-import { expireProposals, listProposals, loadSkipped } from "../core/review.js";
+import { expireProposals, listProposals, loadSkipped, loadSkippedChanges } from "../core/review.js";
 import { bm25, globToRegExp, truncate } from "../core/text.js";
 import { addUsage, emptyUsage, weightedTokens, type Entry, type Message, type ProposedOp, type RecordSource, type Segment, type Usage } from "../core/types.js";
 import { validateOps } from "../core/validate.js";
@@ -66,7 +67,16 @@ export const analyzeSegment = async (args: {
   shouldCommit?: () => Promise<boolean>;
   now: Date;
 }): Promise<AnalysisResult> => {
-  const { io, llm, config, segment: seg, now } = args;
+  const { io, llm, config, segment, now } = args;
+  const excluded = (text: string | undefined) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+  const seg = {
+    ...segment,
+    tools: segment.tools.map((tool) => ({
+      ...tool,
+      target: excluded(tool.target) ? undefined : tool.target,
+      error: excluded(tool.error) ? undefined : tool.error,
+    })),
+  };
   const ts = now.toISOString();
   const signals = computeSignals(seg);
   let usage = emptyUsage();
@@ -118,7 +128,10 @@ export const analyzeSegment = async (args: {
       notesKind = "reflection";
     } else if (!r.ok) error = `reflect: ${r.reason}`;
   }
-  if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+  if (!notes)
+    notes = args.messages
+      ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), undefined, { excluded: config.privacy.excludePaths, root: io.root })
+      : digestFromSegment(seg);
   // Whatever the task touched may hold secrets: they never reach the curator, so never an entry.
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 40000) notes = `${notes.slice(0, 16000)}\n…\n${notes.slice(-24000)}`;
@@ -133,10 +146,12 @@ export const analyzeSegment = async (args: {
       .filter(Boolean)
       .join("; ") || undefined;
 
+  const measured = redact(signalsText(signals)).text;
+
   // 2. Curate: notes → ops against the relevant existing entries.
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
     maxTokens: 2500,
   });
   const curateUsage = toUsage(c.usage);
@@ -145,6 +160,7 @@ export const analyzeSegment = async (args: {
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
 
   // 3. Validate, apply, render.
   return withLock(io, async () => {
@@ -152,18 +168,20 @@ export const analyzeSegment = async (args: {
     const state = await loadState(io);
     const known = new Set(activeEntries(state.entries).map((e) => e.id));
     const src = { segment: seg.id };
+    const skippedChanges = await loadSkippedChanges(io);
     const v = await validateOps({
       ops: reply?.ops ?? [],
       entries: state.entries,
       io,
       config,
-      docs: await readProjectDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
+      skippedChanges,
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => (JSON.parse(l) as { text: string }).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
+      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -187,7 +205,7 @@ export const analyzeSegment = async (args: {
     await saveUsage(io, counters);
     const proposals = [...v.proposals];
     const pending = new Set((await listProposals(io)).filter((p) => p.op.op === "deprecate").map((p) => ("id" in p.op ? p.op.id : "")));
-    for (const id of harmful.filter((h) => !pending.has(h))) {
+    for (const id of harmful.filter((h) => !pending.has(h) && !skippedChanges.deprecate.has(h))) {
       const e = state.entries.get(id)!;
       const reason = `judged wrong in ${counters[id]!.harmful} tasks, helpful in ${counters[id]!.helpful}`;
       proposals.push({ op: { op: "deprecate", id, reason, confidence: 0.7 }, id, type: e.type, title: e.title, reason });

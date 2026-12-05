@@ -1,3 +1,105 @@
+// src/core/text.ts
+var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
+var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
+var jaccard = (a, b) => {
+  const A = new Set(tokens(a));
+  const B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size + B.size - inter);
+};
+var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
+var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
+var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
+var stemSet = (s) => new Set(searchTokens(s));
+var stemSimilarity = (a, b) => {
+  const A = stemSet(a);
+  const B = stemSet(b);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
+};
+var coverage = (text, source) => {
+  const A = stemSet(text);
+  const B = stemSet(source);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size || 1);
+};
+var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
+var ticketRef = (s) => {
+  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
+  return void 0;
+};
+var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
+var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
+  const docTokens = docs.map(searchTokens);
+  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+  const q = [...new Set(searchTokens(query))];
+  return docTokens.map((d, index) => {
+    const tf = /* @__PURE__ */ new Map();
+    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score2 = 0;
+    for (const t of q) {
+      const f = tf.get(t);
+      if (!f) continue;
+      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
+      score2 += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
+    }
+    return { index, score: score2 };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
+};
+var globToRegExp = (glob) => {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        re += ".*";
+        i++;
+        if (glob[i + 1] === "/") i++;
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+};
+
+// src/core/privacy.ts
+var MASK = "[redacted]";
+var SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
+];
+var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
+var redact = (text) => {
+  let count = 0;
+  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
+    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
+    count++;
+    return `${name}${sep}${q}${MASK}${q}`;
+  });
+  for (const re of SECRETS) {
+    out = out.replace(re, (m) => {
+      count++;
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
+    });
+  }
+  return { text: out, count };
+};
+var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
+
 // src/core/io.ts
 var targetPaths = (target = "claude") => ({
   rules: target === "claude" ? ".claude/rules/archivist" : `.archivist/${target}/rules`,
@@ -40,6 +142,20 @@ var withLocalIgnored = (io) => {
       await io.write(path, text);
     }
   };
+};
+
+// src/core/capture.ts
+var mentionsExcluded = (line, excluded, root2) => {
+  const excludedPath = (value) => {
+    const path = (root2 ? relPath(root2, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+    return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+  };
+  if (!excluded.length || !line) return false;
+  if (excludedPath(line.trim())) return true;
+  for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+    if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+  }
+  return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
 };
 
 // src/core/config.ts
@@ -145,108 +261,6 @@ var nextAdr = (entries) => {
   return max + 1;
 };
 var activeEntries = (entries) => [...entries.values()].filter((e) => e.status === "active");
-
-// src/core/text.ts
-var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
-var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
-var jaccard = (a, b) => {
-  const A = new Set(tokens(a));
-  const B = new Set(tokens(b));
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size + B.size - inter);
-};
-var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
-var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
-var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
-var stemSet = (s) => new Set(searchTokens(s));
-var stemSimilarity = (a, b) => {
-  const A = stemSet(a);
-  const B = stemSet(b);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
-};
-var coverage = (text, source) => {
-  const A = stemSet(text);
-  const B = stemSet(source);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size || 1);
-};
-var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
-var ticketRef = (s) => {
-  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
-  return void 0;
-};
-var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
-var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
-  const docTokens = docs.map(searchTokens);
-  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
-  const q = [...new Set(searchTokens(query))];
-  return docTokens.map((d, index) => {
-    const tf = /* @__PURE__ */ new Map();
-    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
-    let score2 = 0;
-    for (const t of q) {
-      const f = tf.get(t);
-      if (!f) continue;
-      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
-      score2 += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
-    }
-    return { index, score: score2 };
-  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
-};
-var globToRegExp = (glob) => {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i++;
-        if (glob[i + 1] === "/") i++;
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`);
-};
-
-// src/core/privacy.ts
-var MASK = "[redacted]";
-var SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
-];
-var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
-var redact = (text) => {
-  let count = 0;
-  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
-    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
-    count++;
-    return `${name}${sep}${q}${MASK}${q}`;
-  });
-  for (const re of SECRETS) {
-    out = out.replace(re, (m) => {
-      count++;
-      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
-    });
-  }
-  return { text: out, count };
-};
-var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
 
 // src/core/args.ts
 var splitArgs = (s) => {
@@ -424,19 +438,32 @@ var saveUsage = async (io, u) => io.write(USAGE, JSON.stringify(u, null, 1) + "\
 var bump = (u, id, field, ts) => {
   const e = u[id] ??= { seen: 0, used: 0, helpful: 0, harmful: 0 };
   e[field]++;
-  if (ts && field !== "seen") e.lastUsed = ts;
+  if (ts && field === "seen") e.lastSeen = ts;
+  else if (ts) e.lastUsed = ts;
 };
-var commandWords = (content) => (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter((w) => w && !/^[<[{]/.test(w)).slice(0, 3);
+var recordedCommand = (content) => {
+  const all = (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter(Boolean);
+  const words = all.filter((w) => !/^[<[{]/.test(w)).slice(0, 3);
+  return { words, takesArgs: all.length > words.length };
+};
 var lastStep = (cmd) => (cmd.split(/&&|;/).at(-1) ?? cmd).trim();
+var ranAs = ({ words, takesArgs }, ran) => {
+  if (words.length >= 2) {
+    const prefix = words.join(" ");
+    return ran === prefix || ran.startsWith(prefix + " ");
+  }
+  const [word] = words;
+  return word !== void 0 && (ran === word || takesArgs && ran.startsWith(`${word} `));
+};
 var commandsUsed = (entries, tools) => {
   const ran = tools.filter((t) => t.tool === "Bash" && t.ok && t.target).map((t) => lastStep(t.target));
   return entries.filter((e) => e.type === "command").filter((e) => {
-    const words = commandWords(e.content);
-    return words.length >= 2 && ran.some((r) => r.startsWith(words.join(" ")));
+    const recorded = recordedCommand(e.content);
+    return ran.some((r) => ranAs(recorded, r));
   }).map((e) => e.id);
 };
 var recordUse = (u, args) => {
-  for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen");
+  for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen", args.ts);
   for (const id of new Set(args.used)) if (args.known.has(id)) bump(u, id, "used", args.ts);
   for (const f of args.feedback) if (args.known.has(f.id)) bump(u, f.id, f.verdict, args.ts);
   return Object.entries(u).filter(([id, e]) => args.known.has(id) && e.harmful >= 2 && e.harmful > e.helpful).map(([id]) => id);
@@ -652,6 +679,7 @@ var DOC_COVERAGE = 0.6;
 var IN_THE_NOTES = 0.5;
 var NOT_IN_NOTES = "not in the task's notes";
 var RETIREMENT_REVIEW = "retiring an entry requires review when external memory was shown";
+var SKIPPED_BEFORE = "skipped in an earlier review";
 var codeSpans = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\s+/g, " ").trim()).filter((c) => c.length >= 3);
 var supportedBy = (text, source) => {
   const flat = source.replace(/\s+/g, " ");
@@ -670,6 +698,13 @@ var findDuplicate = (entries, type, title, content) => {
     if (s.jaccard >= PARAPHRASE.jaccard && s.overlap >= PARAPHRASE.overlap && (!best || s.jaccard > best.score)) best = { e, score: s.jaccard };
   }
   return best?.e;
+};
+var updateText = (op) => [op.title, op.content, op.rationale].filter(Boolean).join(" ");
+var sameChange = (a, b) => codeSpans(a).join("\n") === codeSpans(b).join("\n") && jaccard(a, b) >= DUP_ENTRY;
+var skippedEarlier = (op, id, skipped) => {
+  if (op.op === "deprecate") return Boolean(skipped?.deprecate.has(id));
+  if (op.op === "update") return Boolean(skipped?.update.get(id)?.some((text) => sameChange(text, updateText(op))));
+  return false;
 };
 var sameFact = (a, b) => {
   if (jaccard(a, b) >= DUP_ENTRY) return true;
@@ -735,7 +770,7 @@ var validateOps = async (args) => {
         notes.push(NOT_IN_NOTES);
       }
       if ((args.skipped ?? []).some((s) => jaccard(s, `${title} ${content}`) >= DUP_ENTRY)) {
-        out.rejected.push({ op, reason: "skipped in an earlier review" });
+        out.rejected.push({ op, reason: SKIPPED_BEFORE });
         continue;
       }
       if (op.type === "procedure" && args.source !== "user") {
@@ -780,6 +815,10 @@ var validateOps = async (args) => {
         notes.push("decision without rationale");
       }
       const supersedes = (op.supersedes ?? []).filter((id2) => active(id2));
+      if (supersedes.some((id2) => args.skippedChanges?.deprecate.has(id2))) {
+        out.rejected.push({ op, reason: SKIPPED_BEFORE });
+        continue;
+      }
       const retirementNeedsReview = memoryWasShown && supersedes.length > 0;
       if (retirementNeedsReview) notes.push(RETIREMENT_REVIEW);
       const id = newId(op.type, taken);
@@ -826,8 +865,12 @@ var validateOps = async (args) => {
       continue;
     }
     if (touched.has(target.id)) continue;
-    touched.add(target.id);
     const base = { op, id: target.id, type: target.type, title: target.title };
+    if (skippedEarlier(op, target.id, args.skippedChanges)) {
+      out.rejected.push({ ...base, reason: SKIPPED_BEFORE });
+      continue;
+    }
+    touched.add(target.id);
     if (op.op === "reinforce") {
       out.records.push({ v: 1, ts: now, op: "reinforce", id: target.id, src });
       out.applied.push(base);
@@ -915,21 +958,38 @@ var applyProposals = async (io, config, chosen, now) => withLock(io, async () =>
   }
   return outcomes;
 });
+var skippedRow = (op, now) => {
+  if (op.op === "add") return { ts: now, text: `${op.title} ${op.content}` };
+  if (op.op === "update") return { ts: now, text: updateText(op), op: op.op, id: op.id };
+  if (op.op === "deprecate") return { ts: now, text: describeOp(op), op: op.op, id: op.id };
+  return { ts: now, text: describeOp(op) };
+};
 var skipProposals = async (io, chosen, now) => withLock(io, async () => {
   const waiting = await stillWaiting(io, chosen);
   const prev = await io.read(SKIPPED) ?? "";
-  const lines = waiting.map((p) => JSON.stringify({ ts: now, text: p.op.op === "add" ? `${p.op.title} ${p.op.content}` : describeOp(p.op) }));
+  const lines = waiting.map((p) => JSON.stringify(skippedRow(p.op, now)));
   if (lines.length) await io.write(SKIPPED, prev + lines.join("\n") + "\n");
   for (const p of waiting) await io.remove?.(p.path);
   return waiting.length;
 });
-var loadSkipped = async (io) => (await io.read(SKIPPED) ?? "").split("\n").filter(Boolean).flatMap((l) => {
+var loadSkippedRows = async (io) => (await io.read(SKIPPED) ?? "").split("\n").filter(Boolean).flatMap((l) => {
   try {
-    return [String(JSON.parse(l).text)];
+    const row = JSON.parse(l);
+    return row && typeof row === "object" ? [row] : [];
   } catch {
     return [];
   }
 });
+var loadSkipped = async (io) => (await loadSkippedRows(io)).filter((r) => !r.op).map((r) => String(r.text));
+var loadSkippedChanges = async (io) => {
+  const out = { update: /* @__PURE__ */ new Map(), deprecate: /* @__PURE__ */ new Set() };
+  for (const r of await loadSkippedRows(io)) {
+    if (!r.id) continue;
+    if (r.op === "deprecate") out.deprecate.add(r.id);
+    if (r.op === "update") out.update.set(r.id, [...out.update.get(r.id) ?? [], String(r.text)]);
+  }
+  return out;
+};
 var editFromOptions = (o) => ({
   ...o.title ? { title: o.title } : {},
   ...o.content ? { content: o.content } : {},
@@ -1233,6 +1293,18 @@ var recallText = (entries, query, k2 = 5) => {
     return `- \`${e.id}\` [${e.type}] ${e.title}: ${e.content.replace(/\s*\n\s*/g, " ")}${where}`;
   }).join("\n");
 };
+var DAY = 864e5;
+var historyGap = async (io, days, now) => {
+  const records = (await loadMetrics(io)).filter((m) => m?.source === "live").map((m) => Date.parse(m.ts)).filter((ts) => Number.isFinite(ts) && ts <= now.getTime()).sort((a, b) => a - b);
+  const first = records[0];
+  if (first === void 0) return "no task has been measured in this copy yet";
+  const watched = Math.floor((now.getTime() - first) / DAY);
+  if (watched < days) return `this copy has measured tasks for ${watched} days only, fewer than ${days}`;
+  if (now.getTime() - records.at(-1) > Math.min(days, 7) * DAY) return "no recent tasks have been measured in this copy";
+  if (!Object.values(await loadUsage(io)).some((u) => u?.seen || u?.helpful || u?.harmful))
+    return "no task in this copy loaded an entry's rule file or judged an entry, so only running a recorded command counts as use here";
+  return void 0;
+};
 var lint = async (io, entries, config) => {
   const out = [];
   const active = activeEntries(entries);
@@ -1291,7 +1363,9 @@ var healthText = async (io, entries, config, now, extras = {}) => {
   const spent = week.reduce((s, a) => s + a.tokens, 0);
   const usage = await loadUsage(io);
   const met = active.filter((e) => usage[e.id]).length;
-  const neverMet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const unmet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+  const gap = unmet.length ? await historyGap(io, 7, now) : void 0;
+  const neverMet = gap ? [] : unmet;
   const wrong = active.filter((e) => (usage[e.id]?.harmful ?? 0) > (usage[e.id]?.helpful ?? 0));
   const warnings = (await lint(io, entries, config)).filter((f) => f.level === "warn");
   const k2 = (n) => n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
@@ -1311,6 +1385,7 @@ var healthText = async (io, entries, config, now, extras = {}) => {
     "## Entries in use",
     `- ${met} of ${active.length} met in a task (rule loaded, command run, or confirmed)`,
     ...neverMet.length ? [`- never met, older than a week: ${neverMet.slice(0, 5).map((e) => `\`${e.id}\` ${e.title}`).join("; ")}${neverMet.length > 5 ? ` and ${neverMet.length - 5} more` : ""}`] : [],
+    ...gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : [],
     ...wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []
   ];
   const memories = await loadMemoryCaches(io);
@@ -1715,9 +1790,12 @@ var chooseMemory = (args) => {
   const problem = options.url ? addressProblem(options.url) : void 0;
   if (problem) return { kind: "none", why: problem };
   const cloud = isMem0Cloud(options.url);
+  const address = cloud && options.url ? parsedUrl(options.url) : void 0;
+  if (address && address.protocol !== "https:") return { kind: "none", why: "Use an https:// address for mem0 cloud." };
+  if (address) address.hostname = address.hostname.replace(/\.+$/, "");
   const key = options.apiKey || (cloud ? envKey?.trim() || void 0 : void 0);
   if (cloud && !key) return { kind: "none", why: "mem0 cloud is chosen, but it has no key: set the mem0 API key in /config, or MEM0_API_KEY in the environment." };
-  return { kind: "mem0", base: options.url || MEM0_CLOUD_URL, cloud, key, allowed: !cloud || cloudAllowedBy(project, options.cloudProjects) !== void 0 };
+  return { kind: "mem0", base: address?.href ?? (options.url || MEM0_CLOUD_URL), cloud, key, allowed: !cloud || cloudAllowedBy(project, options.cloudProjects) !== void 0 };
 };
 var memoryWhere = (choice) => {
   if (choice.kind === "openviking") return choice.server;
@@ -1835,17 +1913,28 @@ var SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_s
 var DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
 var isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
 var byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-var readOrSkip = (io, path) => io.read(path).catch(() => void 0);
+var readOrSkip = (io, path) => io.read(path, DOCS_LIMITS.fileChars * 3).catch(() => void 0);
+var README_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
 var readProjectDocs = async (io, excluded) => {
   const out = [];
   let total = 0;
+  const priority = /* @__PURE__ */ new Set();
   for (const path of PROJECT_DOCS) {
     if (isExcluded(path, excluded)) continue;
-    const text = (await readOrSkip(io, path))?.slice(0, DOCS_LIMITS.fileChars);
+    const text = (await readOrSkip(io, path))?.slice(0, Math.min(DOCS_LIMITS.fileChars, DOCS_LIMITS.totalChars - total));
     if (!text) continue;
     out.push(text);
     total += text.length;
+    if (path === "README.md") {
+      for (const match of text.matchAll(README_LINK)) {
+        const guide = match[1];
+        priority.add(guide);
+        priority.add(guide.slice(0, guide.lastIndexOf("/")));
+      }
+    }
+    if (total >= DOCS_LIMITS.totalChars) return out;
   }
+  if (!(await io.list("", "dir").catch(() => [])).includes(DOCS_DIR)) return out;
   const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
   const folders = [{ dir: DOCS_DIR, depth: 1 }];
   let listings = 0;
@@ -1853,7 +1942,10 @@ var readProjectDocs = async (io, excluded) => {
   for (let next = folders.shift(); next; next = folders.shift()) {
     if (isExcluded(next.dir, wholeFolders)) continue;
     if (listings++ >= DOCS_LIMITS.listings) break;
-    const entries = (await io.entries(next.dir).catch(() => [])).sort(byName);
+    const dir = next.dir;
+    const entries = (await io.entries(dir).catch(() => [])).sort(
+      (a, b) => Number(priority.has(joinPath(dir, b.name))) - Number(priority.has(joinPath(dir, a.name))) || byName(a, b)
+    );
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const path = joinPath(next.dir, entry.name);
@@ -1874,19 +1966,21 @@ var readProjectDocs = async (io, excluded) => {
 };
 
 // src/analyzer/digest.ts
+var shorten = (text, limit) => truncate(redact(text).text, limit);
 var toolLine = (t) => {
   const i = t.input;
   const target = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-  const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-  return `  \xB7 ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
+  const err = t.isError ? ` \u2717 ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+  return `  \xB7 ${t.tool}(${shorten(target.replace(/\s+/g, " "), 160)})${err}`;
 };
-var digestFromMessages = (messages, maxChars = 4e4) => {
+var touchesExcluded = (input, excluded, root2) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root2));
+var digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
   const out = [];
   for (const m of messages) {
-    if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+    if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
-      if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) out.push(toolLine(t));
+      if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");
@@ -1898,11 +1992,11 @@ ${text.slice(-maxChars * 0.6)}`;
 var digestFromSegment = (seg2) => {
   const out = [];
   seg2.prompts.forEach((p, i) => {
-    out.push(`USER: ${truncate(p.trim(), 1500)}`);
+    out.push(`USER: ${shorten(p.trim(), 1500)}`);
     const a = seg2.answers[i];
-    if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+    if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
   });
-  for (const t of seg2.tools) out.push(`  \xB7 ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
+  for (const t of seg2.tools) out.push(`  \xB7 ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
   return out.join("\n");
 };
 var sliceTask = (messages, firstPrompt, fallback = 200) => {
@@ -2134,7 +2228,7 @@ var signalsText = (s) => {
   if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}\xD7${r.times}`).join(", ")}`);
   for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` \u2192 ${f.error}` : ""}`);
   for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
   if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
   return lines.join("\n");
 };
@@ -2159,7 +2253,16 @@ var pickCandidates = (entries, seg2, edits, k2 = TOP_K) => {
 };
 var alreadyAnalysed = async (io, segment2) => (await loadAnalyses(io)).some((a) => a.segment === segment2) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment2) || (await listProposals(io)).some((p) => p.src?.segment === segment2);
 var analyzeSegment = async (args) => {
-  const { io, llm, config, segment: seg2, now } = args;
+  const { io, llm, config, segment: segment2, now } = args;
+  const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+  const seg2 = {
+    ...segment2,
+    tools: segment2.tools.map((tool) => ({
+      ...tool,
+      target: excluded(tool.target) ? void 0 : tool.target,
+      error: excluded(tool.error) ? void 0 : tool.error
+    }))
+  };
   const ts = now.toISOString();
   const signals = computeSignals(seg2);
   let usage = emptyUsage();
@@ -2204,7 +2307,8 @@ var analyzeSegment = async (args) => {
       notesKind = "reflection";
     } else if (!r.ok) error = `reflect: ${r.reason}`;
   }
-  if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg2.prompts[0])) : digestFromSegment(seg2);
+  if (!notes)
+    notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg2.prompts[0]), void 0, { excluded: config.privacy.excludePaths, root: io.root }) : digestFromSegment(seg2);
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 4e4) notes = `${notes.slice(0, 16e3)}
 \u2026
@@ -2215,9 +2319,10 @@ ${notes.slice(-24e3)}`;
     expired.length ? `${expired.length} unreviewed proposals expired` : "",
     remembered.note ?? ""
   ].filter(Boolean).join("; ") || void 0;
+  const measured = redact(signalsText(signals)).text;
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
     maxTokens: 2500
   });
   const curateUsage = toUsage(c.usage);
@@ -2226,23 +2331,26 @@ ${notes.slice(-24e3)}`;
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
   return withLock(io, async () => {
     if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
     const state2 = await loadState(io);
     const known = new Set(activeEntries(state2.entries).map((e) => e.id));
     const src = { segment: seg2.id };
+    const skippedChanges = await loadSkippedChanges(io);
     const v = await validateOps({
       ops: reply?.ops ?? [],
       entries: state2.entries,
       io,
       config,
-      docs: await readProjectDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
+      skippedChanges,
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
+      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -2262,7 +2370,7 @@ ${notes.slice(-24e3)}`;
     await saveUsage(io, counters);
     const proposals = [...v.proposals];
     const pending = new Set((await listProposals(io)).filter((p) => p.op.op === "deprecate").map((p) => "id" in p.op ? p.op.id : ""));
-    for (const id of harmful.filter((h) => !pending.has(h))) {
+    for (const id of harmful.filter((h) => !pending.has(h) && !skippedChanges.deprecate.has(h))) {
       const e = state2.entries.get(id);
       const reason = `judged wrong in ${counters[id].harmful} tasks, helpful in ${counters[id].helpful}`;
       proposals.push({ op: { op: "deprecate", id, reason, confidence: 0.7 }, id, type: e.type, title: e.title, reason });
@@ -2358,7 +2466,7 @@ var toolTarget = (root2, tool, input, exclude) => {
   const i = input ?? {};
   const v = i.file_path ?? i.notebook_path ?? i.command ?? i.pattern ?? i.path ?? i.url;
   if (typeof v !== "string") return void 0;
-  if (tool === "Bash") return redact(truncate(v.replace(/\s+/g, " ").trim(), 200)).text;
+  if (tool === "Bash") return mentionsExcluded(v, exclude, root2) ? void 0 : truncate(redact(v.replace(/\s+/g, " ").trim()).text, 200);
   const rel = relPath(root2, v);
   return isExcluded(rel, exclude) ? void 0 : rel;
 };
@@ -2389,8 +2497,14 @@ function makeIo($, base) {
   const abs = (p) => joinPath(base, p);
   return withLocalIgnored({
     root: base,
-    async read(p) {
-      return await $.fs.exists(abs(p)) ? await $.fs.read(abs(p)) : void 0;
+    async read(p, maxBytes) {
+      const file = abs(p);
+      if (!await $.fs.exists(file)) return void 0;
+      if (maxBytes !== void 0) {
+        const info = await $.fs.stat(file);
+        if (info.kind !== "file" || info.isLink || info.size > maxBytes) return void 0;
+      }
+      return await $.fs.read(file);
     },
     async write(p, text) {
       await $.fs.write(abs(p), text);
@@ -2404,15 +2518,15 @@ function makeIo($, base) {
     async exists(p) {
       return await $.fs.exists(abs(p));
     },
-    async list(dir) {
+    async list(dir, kind) {
       if (!await $.fs.exists(abs(dir))) return [];
       const entries = await $.fs.list(abs(dir));
-      return entries.map((e) => e.name);
+      return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name);
     },
     async entries(dir) {
       try {
         const entries = await $.fs.list(abs(dir));
-        return entries.map((e) => ({ name: e.name, dir: e.kind === "dir" }));
+        return entries.filter((e) => e.kind === "file" || e.kind === "dir").map((e) => ({ name: e.name, dir: e.kind === "dir" }));
       } catch {
         return [];
       }
@@ -2464,6 +2578,12 @@ function makeLlm($, config) {
 }
 async function saveSegment($) {
   if (seg) await $.store.set(segKey(seg), { root, seg });
+}
+async function dropSegment($) {
+  idle?.cancel();
+  idle = void 0;
+  if (seg) await $.store.delete(segKey(seg));
+  seg = void 0;
 }
 async function readMessages($) {
   const list = await $.session.messages();
@@ -2735,6 +2855,10 @@ function register(on, options) {
       if (!key.startsWith(SEG_KEY)) continue;
       const s = await $.store.get(key);
       if (s?.root !== root) continue;
+      if (!cfg.enabled) {
+        await $.store.delete(key);
+        continue;
+      }
       if (key !== segKey(s.seg)) {
         await $.store.set(segKey(s.seg), s);
         await $.store.delete(key);
@@ -2767,6 +2891,11 @@ function register(on, options) {
     }
     idle?.cancel();
     idle = void 0;
+    cfg = await loadConfig(makeIo($, root));
+    if (!cfg.enabled) {
+      await dropSegment($);
+      return next(e);
+    }
     seg ??= newSegment();
     seg.prompts.push(e.text);
     return next(e);
@@ -2784,7 +2913,7 @@ function register(on, options) {
   }).catch(($, e, next) => next(e));
   on("classic.PostToolUseFailure", async ($, e, next) => {
     if (seg && !e.is_interrupt) {
-      const ev = { tool: e.tool_name, ok: false, error: redact(truncate(e.error.replace(/\s+/g, " "), 300)).text };
+      const ev = { tool: e.tool_name, ok: false, error: mentionsExcluded(e.error, cfg.privacy.excludePaths, root) ? void 0 : truncate(redact(e.error.replace(/\s+/g, " ")).text, 300) };
       const target = toolTarget(root, e.tool_name, e.tool_input, cfg.privacy.excludePaths);
       if (target) ev.target = target;
       if (e.agent_id) ev.agent = e.agent_id;
@@ -2804,11 +2933,12 @@ function register(on, options) {
     const r = await next(e);
     if (e.agentId !== void 0 || ownTurns.has(e.turnId)) return r;
     if (seg) {
-      seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage2(e.usage)) });
-      if (e.answer) seg.answers.push(truncate(e.answer, 2e3));
-      await saveSegment($);
       const config = cfg = await loadConfig(makeIo($, root));
-      if (config.enabled) {
+      if (!config.enabled) await dropSegment($);
+      else {
+        seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage2(e.usage)) });
+        if (e.answer) seg.answers.push(truncate(redact(e.answer).text, 2e3));
+        await saveSegment($);
         idle?.cancel();
         idle = $.clock.after(config.analyzer.idleSeconds * 1e3, async () => {
           idle = void 0;

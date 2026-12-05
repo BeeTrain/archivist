@@ -16,7 +16,8 @@ const watched = (files: Record<string, string>) => {
   const read: string[] = [];
   const watchedIo: Io = {
     ...io,
-    async list(dir) {
+    async list(dir, kind) {
+      if (!dir && kind === "dir") return io.list(dir, kind);
       throw new Error(`listed ${dir} by bare name`);
     },
     async entries(dir) {
@@ -129,6 +130,13 @@ describe("project docs read for dedupe", () => {
     expect(read.filter((p) => p.startsWith("docs/"))).toEqual(Array.from({ length: kept }, (_, i) => `docs/part-${i}.md`));
   });
 
+  it("counts root documents toward the total cap", async () => {
+    const body = "x".repeat(DOCS_LIMITS.fileChars);
+    const io = memoryIo(Object.fromEntries(PROJECT_DOCS.map((path) => [path, body])));
+    const docs = await readProjectDocs(io, excluded);
+    expect(docs.reduce((sum, doc) => sum + doc.length, 0)).toBeLessThanOrEqual(DOCS_LIMITS.totalChars);
+  });
+
   it("lists at most a fixed number of folders in one call", async () => {
     const files: Record<string, string> = {};
     for (let i = 0; i < DOCS_LIMITS.listings + 50; i++) files[`docs/d${numbered(i)}/page.md`] = `page ${i}`;
@@ -179,17 +187,30 @@ describe("project docs read for dedupe", () => {
       await put("docs/sub/b.md", "b");
       await put("docs/shot.png", "png");
       await symlink(join(root, "docs/sub"), join(root, "docs/loop"));
+      await put("other/hidden.md", "linked text");
+      await symlink(join(root, "other/hidden.md"), join(root, "docs/link.md"));
       const io = nodeIo(root);
       const kinds = (await io.entries("docs")).sort((x, y) => x.name.localeCompare(y.name));
       expect(kinds).toEqual([
         { name: "a.md", dir: false },
-        { name: "loop", dir: false },
         { name: "shot.png", dir: false },
         { name: "sub", dir: true },
       ]);
       expect(await io.entries("docs/a.md")).toEqual([]);
       expect(await io.entries("missing")).toEqual([]);
       expect(await readProjectDocs(io, excluded)).toEqual(["a", "b"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores an entire docs directory that is a symbolic link", async () => {
+    const root = await mkdtemp(join(tmpdir(), "archivist-docs-link-"));
+    try {
+      await mkdir(join(root, "other"));
+      await writeFile(join(root, "other/private.md"), "private");
+      await symlink(join(root, "other"), join(root, "docs"));
+      expect(await readProjectDocs(nodeIo(root), excluded)).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

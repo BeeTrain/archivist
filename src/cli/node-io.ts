@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { PATHS, targetPaths, withLocalIgnored, type Io, type Target } from "../core/io.js";
 
@@ -7,9 +7,14 @@ export const nodeIo = (root: string, target: Target = "claude"): Io => withLocal
 
 const rawNodeIo = (root: string): Io => ({
   root,
-  async read(p) {
+  async read(p, maxBytes) {
     try {
-      return await readFile(join(root, p), "utf8");
+      const file = join(root, p);
+      if (maxBytes !== undefined) {
+        const info = await lstat(file);
+        if (!info.isFile() || info.size > maxBytes) return undefined;
+      }
+      return await readFile(file, "utf8");
     } catch {
       return undefined;
     }
@@ -21,16 +26,20 @@ const rawNodeIo = (root: string): Io => ({
   async exists(p) {
     return existsSync(join(root, p));
   },
-  async list(dir) {
+  async list(dir, kind) {
     try {
-      return await readdir(join(root, dir));
+      const path = join(root, dir);
+      if (!kind) return await readdir(path);
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
     } catch {
       return [];
     }
   },
   async entries(dir) {
     try {
-      return (await readdir(join(root, dir), { withFileTypes: true })).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
+      const entries = await readdir(join(root, dir), { withFileTypes: true });
+      return entries.filter((entry) => entry.isFile() || entry.isDirectory()).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
     } catch {
       return [];
     }

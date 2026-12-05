@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findRoot, nodeIo } from "../../cli/node-io.js";
@@ -10,10 +9,9 @@ import { isExcluded } from "../../core/privacy.js";
 import { renderAll, renderCore } from "../../core/render.js";
 import { loadUsage } from "../../core/usage.js";
 import { BASE, captureTask } from "./queue.js";
-import { registerWorkspace } from "./registry.js";
+import { hashId as hash, registerWorkspace } from "./registry.js";
 
 export const EVENTS = new Set(["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]);
-const hash = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 32);
 
 export interface CapturedEvent {
   v: 1;
@@ -76,11 +74,9 @@ export const handleHook = async (input: Record<string, unknown>): Promise<Record
   if (process.env.ARCHIVIST_CHILD) return {};
   const root = resolveHookRoot(input);
   if (!root) return {};
-  const convId = typeof input.conversationId === "string" ? input.conversationId : undefined;
-  await registerWorkspace(root, convId);
-
   const io = nodeIo(root, "antigravity");
   const config = await loadConfig(io);
+  await registerWorkspace(root, config.enabled && typeof input.conversationId === "string" ? input.conversationId : undefined);
   if (!config.enabled) return {};
 
   const event = capture(input, config.privacy.excludePaths, root);

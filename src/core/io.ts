@@ -12,10 +12,10 @@ export interface Io {
   target?: Target;
   /** Absolute project root; every path below is relative to it. */
   root: string;
-  read(path: string): Promise<string | undefined>;
+  read(path: string, maxBytes?: number): Promise<string | undefined>;
   write(path: string, text: string): Promise<void>;
   exists(path: string): Promise<boolean>;
-  list(dir: string): Promise<string[]>;
+  list(dir: string, kind?: "file" | "dir"): Promise<string[]>;
   entries(dir: string): Promise<{ name: string; dir: boolean }[]>;
   remove?(path: string): Promise<void>;
   /** Removes a directory only if it is empty; a no-op otherwise, so nothing someone else put there goes. */

@@ -4,7 +4,8 @@ import { PATHS, type Llm } from "../src/core/io.js";
 import { appendLedger, loadState } from "../src/core/ledger.js";
 import { isExcluded, redact } from "../src/core/privacy.js";
 import { renderAll, renderAreas, renderCore } from "../src/core/render.js";
-import { addEntry, applyProposals, listProposals, loadSkipped, pick, skipProposals } from "../src/core/review.js";
+import { addEntry, applyProposals, listProposals, loadSkipped, loadSkippedChanges, pick, skipProposals } from "../src/core/review.js";
+import type { ProposedOp } from "../src/core/types.js";
 import { validateOps } from "../src/core/validate.js";
 import { scanCommands } from "../src/cli/scan.js";
 import { config, entry, memoryIo, segment } from "./helpers.js";
@@ -98,6 +99,50 @@ describe("review", () => {
       skipped: await loadSkipped(io),
     });
     expect(again.rejected[0]?.reason).toBe("skipped in an earlier review");
+  });
+
+  describe("a skipped change of an entry", () => {
+    const tests = entry({ id: "cmd-test", type: "command", title: "Unit tests", content: "Run `npm test` from the repo root for one module" });
+    const port = entry({ id: "gk-port", type: "gotcha", title: "Dev port", content: "The dev server listens on 5173" });
+    const wrong = "Run `npm run test:unit` from the repo root for one module";
+    const skippedOnce = async (op: ProposedOp) => {
+      const io = memoryIo();
+      await appendLedger(io, [tests, port].map((e) => ({ v: 1 as const, ts, op: "add" as const, entry: e })));
+      io.files.set(`${PATHS.proposals}/a.json`, JSON.stringify({ ts, op }));
+      await skipProposals(io, pick(await listProposals(io), "all"), ts);
+      return async (next: ProposedOp) =>
+        validateOps({ ops: [next], entries: (await loadState(io)).entries, io, config: config(), docs: [], now: ts, skippedChanges: await loadSkippedChanges(io) });
+    };
+    const skippedBefore = [expect.objectContaining({ id: "cmd-test", reason: "skipped in an earlier review" })];
+
+    it("keeps a removal from coming back for that entry, whatever the reason", async () => {
+      const validate = await skippedOnce({ op: "deprecate", id: "cmd-test", reason: "looks unused", confidence: 0.7 });
+      const removal = await validate({ op: "deprecate", id: "cmd-test", reason: "still looks unused", confidence: 0.95 });
+      expect(removal.rejected).toEqual(skippedBefore);
+      expect(removal.records).toEqual([]);
+      expect((await validate({ op: "reinforce", id: "cmd-test" })).applied).toHaveLength(1);
+      expect((await validate({ op: "update", id: "cmd-test", content: "Run `pnpm test`", confidence: 0.6 })).proposals).toHaveLength(1);
+      expect((await validate({ op: "deprecate", id: "gk-port", reason: "moved", confidence: 0.7 })).proposals).toHaveLength(1);
+    });
+
+    it("keeps the same update from coming back, reworded or not", async () => {
+      const validate = await skippedOnce({ op: "update", id: "cmd-test", content: wrong, confidence: 0.6 });
+      for (const content of [wrong, "Run `npm run test:unit` from the repo root for a single module"]) {
+        const again = await validate({ op: "update", id: "cmd-test", content, confidence: 0.95 });
+        expect(again.rejected).toEqual(skippedBefore);
+        expect(again.records).toEqual([]);
+      }
+    });
+
+    it("lets a different update of the same entry through", async () => {
+      const validate = await skippedOnce({ op: "update", id: "cmd-test", content: wrong, confidence: 0.6 });
+      for (const content of ["Run `pnpm vitest run` from the repo root for one module", "Tests moved to the api package: run them there"]) {
+        const different = await validate({ op: "update", id: "cmd-test", content, confidence: 0.6 });
+        expect(different.rejected).toEqual([]);
+        expect(different.proposals).toEqual([expect.objectContaining({ id: "cmd-test" })]);
+      }
+      expect((await validate({ op: "deprecate", id: "cmd-test", reason: "looks unused", confidence: 0.7 })).proposals).toHaveLength(1);
+    });
   });
 
   it("records a decision by hand as an ADR", async () => {

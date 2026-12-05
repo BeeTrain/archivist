@@ -254,7 +254,7 @@ var init_text = __esm({
 });
 
 // src/core/usage.ts
-var USAGE, loadUsage, saveUsage, bump, commandWords, lastStep, commandsUsed, recordUse, unusedFor;
+var USAGE, loadUsage, saveUsage, bump, recordedCommand, lastStep, ranAs, commandsUsed, recordUse, unusedFor;
 var init_usage = __esm({
   "src/core/usage.ts"() {
     "use strict";
@@ -270,25 +270,38 @@ var init_usage = __esm({
     bump = (u, id, field, ts) => {
       const e = u[id] ??= { seen: 0, used: 0, helpful: 0, harmful: 0 };
       e[field]++;
-      if (ts && field !== "seen") e.lastUsed = ts;
+      if (ts && field === "seen") e.lastSeen = ts;
+      else if (ts) e.lastUsed = ts;
     };
-    commandWords = (content) => (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter((w) => w && !/^[<[{]/.test(w)).slice(0, 3);
+    recordedCommand = (content) => {
+      const all = (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter(Boolean);
+      const words = all.filter((w) => !/^[<[{]/.test(w)).slice(0, 3);
+      return { words, takesArgs: all.length > words.length };
+    };
     lastStep = (cmd) => (cmd.split(/&&|;/).at(-1) ?? cmd).trim();
+    ranAs = ({ words, takesArgs }, ran) => {
+      if (words.length >= 2) {
+        const prefix = words.join(" ");
+        return ran === prefix || ran.startsWith(prefix + " ");
+      }
+      const [word] = words;
+      return word !== void 0 && (ran === word || takesArgs && ran.startsWith(`${word} `));
+    };
     commandsUsed = (entries, tools) => {
       const ran = tools.filter((t) => t.tool === "Bash" && t.ok && t.target).map((t) => lastStep(t.target));
       return entries.filter((e) => e.type === "command").filter((e) => {
-        const words = commandWords(e.content);
-        return words.length >= 2 && ran.some((r) => r.startsWith(words.join(" ")));
+        const recorded = recordedCommand(e.content);
+        return ran.some((r) => ranAs(recorded, r));
       }).map((e) => e.id);
     };
     recordUse = (u, args) => {
-      for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen");
+      for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen", args.ts);
       for (const id of new Set(args.used)) if (args.known.has(id)) bump(u, id, "used", args.ts);
       for (const f of args.feedback) if (args.known.has(f.id)) bump(u, f.id, f.verdict, args.ts);
       return Object.entries(u).filter(([id, e]) => args.known.has(id) && e.harmful >= 2 && e.harmful > e.helpful).map(([id]) => id);
     };
     unusedFor = (entries, u, days, now2) => entries.filter((e) => {
-      const last = [u[e.id]?.lastUsed, e.updated, e.created].filter(Boolean).sort().at(-1);
+      const last = [u[e.id]?.lastUsed, u[e.id]?.lastSeen, e.updated, e.created].filter(Boolean).sort().at(-1);
       return now2.getTime() - new Date(last).getTime() > days * 864e5;
     });
   }
@@ -545,7 +558,7 @@ var init_privacy = __esm({
 
 // src/cli/node-io.ts
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 var nodeIo, rawNodeIo, findRoot, GENERATED_MARK, uninstall;
 var init_node_io = __esm({
@@ -555,9 +568,14 @@ var init_node_io = __esm({
     nodeIo = (root, target2 = "claude") => withLocalIgnored({ ...rawNodeIo(root), target: target2 });
     rawNodeIo = (root) => ({
       root,
-      async read(p) {
+      async read(p, maxBytes) {
         try {
-          return await readFile(join(root, p), "utf8");
+          const file = join(root, p);
+          if (maxBytes !== void 0) {
+            const info = await lstat(file);
+            if (!info.isFile() || info.size > maxBytes) return void 0;
+          }
+          return await readFile(file, "utf8");
         } catch {
           return void 0;
         }
@@ -569,16 +587,20 @@ var init_node_io = __esm({
       async exists(p) {
         return existsSync(join(root, p));
       },
-      async list(dir) {
+      async list(dir, kind) {
         try {
-          return await readdir(join(root, dir));
+          const path = join(root, dir);
+          if (!kind) return await readdir(path);
+          const entries = await readdir(path, { withFileTypes: true });
+          return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
         } catch {
           return [];
         }
       },
       async entries(dir) {
         try {
-          return (await readdir(join(root, dir), { withFileTypes: true })).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
+          const entries = await readdir(join(root, dir), { withFileTypes: true });
+          return entries.filter((entry) => entry.isFile() || entry.isDirectory()).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
         } catch {
           return [];
         }
@@ -678,17 +700,27 @@ var init_lock = __esm({
 });
 
 // src/core/capture.ts
-var safeText;
+var mentionsExcluded, safeText;
 var init_capture = __esm({
   "src/core/capture.ts"() {
     "use strict";
     init_privacy();
+    init_io();
+    mentionsExcluded = (line, excluded, root) => {
+      const excludedPath = (value) => {
+        const path = (root ? relPath(root, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+        return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+      };
+      if (!excluded.length || !line) return false;
+      if (excludedPath(line.trim())) return true;
+      for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+        if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+      }
+      return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
+    };
     safeText = (value, excluded, root, max = 6e3) => {
       if (typeof value !== "string") return "";
-      const lines = value.slice(0, 6e4).split("\n").filter((line) => !line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-        const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-        return path && isExcluded(path, excluded);
-      }));
+      const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
       return redact(lines.join("\n")).text.slice(0, max);
     };
   }
@@ -712,7 +744,7 @@ var init_types = __esm({
 });
 
 // src/core/docs.ts
-var PROJECT_DOCS, DOCS_DIR, SKIPPED_DOC_DIRS, DOCS_LIMITS, isMarkdown, byName, readOrSkip, readProjectDocs;
+var PROJECT_DOCS, DOCS_DIR, SKIPPED_DOC_DIRS, DOCS_LIMITS, isMarkdown, byName, readOrSkip, README_LINK, readProjectDocs;
 var init_docs = __esm({
   "src/core/docs.ts"() {
     "use strict";
@@ -724,17 +756,28 @@ var init_docs = __esm({
     DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
     isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
     byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-    readOrSkip = (io, path) => io.read(path).catch(() => void 0);
+    readOrSkip = (io, path) => io.read(path, DOCS_LIMITS.fileChars * 3).catch(() => void 0);
+    README_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
     readProjectDocs = async (io, excluded) => {
       const out = [];
       let total = 0;
+      const priority = /* @__PURE__ */ new Set();
       for (const path of PROJECT_DOCS) {
         if (isExcluded(path, excluded)) continue;
-        const text = (await readOrSkip(io, path))?.slice(0, DOCS_LIMITS.fileChars);
+        const text = (await readOrSkip(io, path))?.slice(0, Math.min(DOCS_LIMITS.fileChars, DOCS_LIMITS.totalChars - total));
         if (!text) continue;
         out.push(text);
         total += text.length;
+        if (path === "README.md") {
+          for (const match of text.matchAll(README_LINK)) {
+            const guide = match[1];
+            priority.add(guide);
+            priority.add(guide.slice(0, guide.lastIndexOf("/")));
+          }
+        }
+        if (total >= DOCS_LIMITS.totalChars) return out;
       }
+      if (!(await io.list("", "dir").catch(() => [])).includes(DOCS_DIR)) return out;
       const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
       const folders = [{ dir: DOCS_DIR, depth: 1 }];
       let listings = 0;
@@ -742,7 +785,10 @@ var init_docs = __esm({
       for (let next = folders.shift(); next; next = folders.shift()) {
         if (isExcluded(next.dir, wholeFolders)) continue;
         if (listings++ >= DOCS_LIMITS.listings) break;
-        const entries = (await io.entries(next.dir).catch(() => [])).sort(byName);
+        const dir = next.dir;
+        const entries = (await io.entries(dir).catch(() => [])).sort(
+          (a, b) => Number(priority.has(joinPath(dir, b.name))) - Number(priority.has(joinPath(dir, a.name))) || byName(a, b)
+        );
         for (const entry of entries) {
           if (entry.name.startsWith(".")) continue;
           const path = joinPath(next.dir, entry.name);
@@ -977,7 +1023,7 @@ var init_args = __esm({
 });
 
 // src/core/validate.ts
-var PROCEDURE_CHARS, DUP_ENTRY, PARAPHRASE, DUP_DOC, DOC_COVERAGE, IN_THE_NOTES, NOT_IN_NOTES, RETIREMENT_REVIEW, codeSpans, supportedBy, family, findDuplicate, sameFact, docWindows, clamp01, docParagraphs, validateOps;
+var PROCEDURE_CHARS, DUP_ENTRY, PARAPHRASE, DUP_DOC, DOC_COVERAGE, IN_THE_NOTES, NOT_IN_NOTES, RETIREMENT_REVIEW, SKIPPED_BEFORE, codeSpans, supportedBy, family, findDuplicate, updateText, sameChange, skippedEarlier, sameFact, docWindows, clamp01, docParagraphs, validateOps;
 var init_validate = __esm({
   "src/core/validate.ts"() {
     "use strict";
@@ -993,6 +1039,7 @@ var init_validate = __esm({
     IN_THE_NOTES = 0.5;
     NOT_IN_NOTES = "not in the task's notes";
     RETIREMENT_REVIEW = "retiring an entry requires review when external memory was shown";
+    SKIPPED_BEFORE = "skipped in an earlier review";
     codeSpans = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\s+/g, " ").trim()).filter((c) => c.length >= 3);
     supportedBy = (text, source) => {
       const flat = source.replace(/\s+/g, " ");
@@ -1011,6 +1058,13 @@ var init_validate = __esm({
         if (s.jaccard >= PARAPHRASE.jaccard && s.overlap >= PARAPHRASE.overlap && (!best || s.jaccard > best.score)) best = { e, score: s.jaccard };
       }
       return best?.e;
+    };
+    updateText = (op) => [op.title, op.content, op.rationale].filter(Boolean).join(" ");
+    sameChange = (a, b) => codeSpans(a).join("\n") === codeSpans(b).join("\n") && jaccard(a, b) >= DUP_ENTRY;
+    skippedEarlier = (op, id, skipped) => {
+      if (op.op === "deprecate") return Boolean(skipped?.deprecate.has(id));
+      if (op.op === "update") return Boolean(skipped?.update.get(id)?.some((text) => sameChange(text, updateText(op))));
+      return false;
     };
     sameFact = (a, b) => {
       if (jaccard(a, b) >= DUP_ENTRY) return true;
@@ -1076,7 +1130,7 @@ var init_validate = __esm({
             notes.push(NOT_IN_NOTES);
           }
           if ((args.skipped ?? []).some((s) => jaccard(s, `${title2} ${content}`) >= DUP_ENTRY)) {
-            out.rejected.push({ op, reason: "skipped in an earlier review" });
+            out.rejected.push({ op, reason: SKIPPED_BEFORE });
             continue;
           }
           if (op.type === "procedure" && args.source !== "user") {
@@ -1121,6 +1175,10 @@ var init_validate = __esm({
             notes.push("decision without rationale");
           }
           const supersedes = (op.supersedes ?? []).filter((id2) => active(id2));
+          if (supersedes.some((id2) => args.skippedChanges?.deprecate.has(id2))) {
+            out.rejected.push({ op, reason: SKIPPED_BEFORE });
+            continue;
+          }
           const retirementNeedsReview = memoryWasShown && supersedes.length > 0;
           if (retirementNeedsReview) notes.push(RETIREMENT_REVIEW);
           const id = newId(op.type, taken);
@@ -1167,8 +1225,12 @@ var init_validate = __esm({
           continue;
         }
         if (touched.has(target2.id)) continue;
-        touched.add(target2.id);
         const base = { op, id: target2.id, type: target2.type, title: target2.title };
+        if (skippedEarlier(op, target2.id, args.skippedChanges)) {
+          out.rejected.push({ ...base, reason: SKIPPED_BEFORE });
+          continue;
+        }
+        touched.add(target2.id);
         if (op.op === "reinforce") {
           out.records.push({ v: 1, ts: now2, op: "reinforce", id: target2.id, src });
           out.applied.push(base);
@@ -1202,7 +1264,7 @@ var init_validate = __esm({
 });
 
 // src/core/review.ts
-var SKIPPED, listProposals, describeOp, reviewText, pick, needsHuman, reviewJson, asUser, record, stillWaiting, applyProposals, skipProposals, loadSkipped, addEntry, editFromOptions, activeEntry, editEntry, deprecateEntry, expireProposals;
+var SKIPPED, listProposals, describeOp, reviewText, pick, needsHuman, reviewJson, asUser, record, stillWaiting, applyProposals, skippedRow, skipProposals, loadSkippedRows, loadSkipped, loadSkippedChanges, addEntry, editFromOptions, activeEntry, editEntry, deprecateEntry, expireProposals;
 var init_review = __esm({
   "src/core/review.ts"() {
     "use strict";
@@ -1273,21 +1335,38 @@ var init_review = __esm({
       }
       return outcomes;
     });
+    skippedRow = (op, now2) => {
+      if (op.op === "add") return { ts: now2, text: `${op.title} ${op.content}` };
+      if (op.op === "update") return { ts: now2, text: updateText(op), op: op.op, id: op.id };
+      if (op.op === "deprecate") return { ts: now2, text: describeOp(op), op: op.op, id: op.id };
+      return { ts: now2, text: describeOp(op) };
+    };
     skipProposals = async (io, chosen, now2) => withLock(io, async () => {
       const waiting = await stillWaiting(io, chosen);
       const prev = await io.read(SKIPPED) ?? "";
-      const lines = waiting.map((p) => JSON.stringify({ ts: now2, text: p.op.op === "add" ? `${p.op.title} ${p.op.content}` : describeOp(p.op) }));
+      const lines = waiting.map((p) => JSON.stringify(skippedRow(p.op, now2)));
       if (lines.length) await io.write(SKIPPED, prev + lines.join("\n") + "\n");
       for (const p of waiting) await io.remove?.(p.path);
       return waiting.length;
     });
-    loadSkipped = async (io) => (await io.read(SKIPPED) ?? "").split("\n").filter(Boolean).flatMap((l) => {
+    loadSkippedRows = async (io) => (await io.read(SKIPPED) ?? "").split("\n").filter(Boolean).flatMap((l) => {
       try {
-        return [String(JSON.parse(l).text)];
+        const row = JSON.parse(l);
+        return row && typeof row === "object" ? [row] : [];
       } catch {
         return [];
       }
     });
+    loadSkipped = async (io) => (await loadSkippedRows(io)).filter((r) => !r.op).map((r) => String(r.text));
+    loadSkippedChanges = async (io) => {
+      const out = { update: /* @__PURE__ */ new Map(), deprecate: /* @__PURE__ */ new Set() };
+      for (const r of await loadSkippedRows(io)) {
+        if (!r.id) continue;
+        if (r.op === "deprecate") out.deprecate.add(r.id);
+        if (r.op === "update") out.update.set(r.id, [...out.update.get(r.id) ?? [], String(r.text)]);
+      }
+      return out;
+    };
     addEntry = async (io, config, fields, now2) => withLock(
       io,
       () => record(
@@ -1360,24 +1439,28 @@ var init_review = __esm({
 });
 
 // src/analyzer/digest.ts
-var toolLine, digestFromMessages, digestFromSegment, sliceTask;
+var shorten, toolLine, touchesExcluded, digestFromMessages, digestFromSegment, sliceTask;
 var init_digest = __esm({
   "src/analyzer/digest.ts"() {
     "use strict";
+    init_capture();
+    init_privacy();
     init_text();
+    shorten = (text, limit) => truncate(redact(text).text, limit);
     toolLine = (t) => {
       const i = t.input;
       const target2 = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-      const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-      return `  \xB7 ${t.tool}(${truncate(target2.replace(/\s+/g, " "), 160)})${err}`;
+      const err = t.isError ? ` \u2717 ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+      return `  \xB7 ${t.tool}(${shorten(target2.replace(/\s+/g, " "), 160)})${err}`;
     };
-    digestFromMessages = (messages, maxChars = 4e4) => {
+    touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
+    digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
       const out = [];
       for (const m of messages) {
-        if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+        if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
         if (m.role === "assistant") {
-          if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-          for (const t of m.toolUses ?? []) out.push(toolLine(t));
+          if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+          for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
         }
       }
       let text = out.join("\n");
@@ -1389,11 +1472,11 @@ ${text.slice(-maxChars * 0.6)}`;
     digestFromSegment = (seg) => {
       const out = [];
       seg.prompts.forEach((p, i) => {
-        out.push(`USER: ${truncate(p.trim(), 1500)}`);
+        out.push(`USER: ${shorten(p.trim(), 1500)}`);
         const a = seg.answers[i];
-        if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+        if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
       });
-      for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
+      for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
       return out.join("\n");
     };
     sliceTask = (messages, firstPrompt, fallback = 200) => {
@@ -1581,6 +1664,7 @@ var EDIT_TOOLS, LOOK_TOOLS, LOOK_COMMAND, CORRECTION, lastStep2, head, computeSi
 var init_signals = __esm({
   "src/analyzer/signals.ts"() {
     "use strict";
+    init_privacy();
     init_types();
     EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
     LOOK_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep", "Glob", "LS"]);
@@ -1641,7 +1725,7 @@ var init_signals = __esm({
       if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}\xD7${r.times}`).join(", ")}`);
       for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` \u2192 ${f.error}` : ""}`);
       for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-      for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+      for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
       if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
       return lines.join("\n");
     };
@@ -1653,6 +1737,7 @@ var TOP_K, toUsage, CANDIDATES, readLines, writeProposal, pickCandidates, alread
 var init_pipeline = __esm({
   "src/analyzer/pipeline.ts"() {
     "use strict";
+    init_capture();
     init_docs();
     init_io();
     init_ledger();
@@ -1690,7 +1775,16 @@ var init_pipeline = __esm({
     };
     alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
     analyzeSegment = async (args) => {
-      const { io, llm, config, segment: seg, now: now2 } = args;
+      const { io, llm, config, segment, now: now2 } = args;
+      const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+      const seg = {
+        ...segment,
+        tools: segment.tools.map((tool) => ({
+          ...tool,
+          target: excluded(tool.target) ? void 0 : tool.target,
+          error: excluded(tool.error) ? void 0 : tool.error
+        }))
+      };
       const ts = now2.toISOString();
       const signals = computeSignals(seg);
       let usage = emptyUsage();
@@ -1735,7 +1829,8 @@ var init_pipeline = __esm({
           notesKind = "reflection";
         } else if (!r.ok) error = `reflect: ${r.reason}`;
       }
-      if (!notes) notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0])) : digestFromSegment(seg);
+      if (!notes)
+        notes = args.messages ? digestFromMessages(sliceTask(args.messages, seg.prompts[0]), void 0, { excluded: config.privacy.excludePaths, root: io.root }) : digestFromSegment(seg);
       notes = redact(notes).text;
       if (args.reviewOnly && notes.length > 4e4) notes = `${notes.slice(0, 16e3)}
 \u2026
@@ -1746,9 +1841,10 @@ ${notes.slice(-24e3)}`;
         expired.length ? `${expired.length} unreviewed proposals expired` : "",
         remembered.note ?? ""
       ].filter(Boolean).join("; ") || void 0;
+      const measured = redact(signalsText(signals)).text;
       const c = await llm.complete({
         system: CURATE_SYSTEM,
-        prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+        prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
         maxTokens: 2500
       });
       const curateUsage = toUsage(c.usage);
@@ -1757,23 +1853,26 @@ ${notes.slice(-24e3)}`;
       if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
       if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
       else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+      const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
       return withLock(io, async () => {
         if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
         const state2 = await loadState(io);
         const known = new Set(activeEntries(state2.entries).map((e) => e.id));
         const src = { segment: seg.id };
+        const skippedChanges = await loadSkippedChanges(io);
         const v = await validateOps({
           ops: reply?.ops ?? [],
           entries: state2.entries,
           io,
           config,
-          docs: await readProjectDocs(io, config.privacy.excludePaths),
+          docs,
           now: ts,
           src,
           skipped: await loadSkipped(io),
+          skippedChanges,
           procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
           pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-          groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
+          groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
         });
         if (args.reviewOnly) {
           v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -1793,7 +1892,7 @@ ${notes.slice(-24e3)}`;
         await saveUsage(io, counters);
         const proposals = [...v.proposals];
         const pending = new Set((await listProposals(io)).filter((p) => p.op.op === "deprecate").map((p) => "id" in p.op ? p.op.id : ""));
-        for (const id of harmful.filter((h) => !pending.has(h))) {
+        for (const id of harmful.filter((h) => !pending.has(h) && !skippedChanges.deprecate.has(h))) {
           const e = state2.entries.get(id);
           const reason = `judged wrong in ${counters[id].harmful} tasks, helpful in ${counters[id].helpful}`;
           proposals.push({ op: { op: "deprecate", id, reason, confidence: 0.7 }, id, type: e.type, title: e.title, reason });
@@ -2277,7 +2376,7 @@ var init_transcript = __esm({
 });
 
 // src/core/maintenance.ts
-var RECENT, statsText, score, recallText, gcCandidates, gcRecords, lint, WEEK, inUse, memoryInUseLines, memoryLines, healthText;
+var RECENT, statsText, score, recallText, gcCandidates, gcRecords, DAY, historyGap, gcReport, lint, WEEK, inUse, memoryInUseLines, memoryLines, healthText;
 var init_maintenance = __esm({
   "src/core/maintenance.ts"() {
     "use strict";
@@ -2335,6 +2434,37 @@ var init_maintenance = __esm({
       now2
     );
     gcRecords = (stale, days, ts) => stale.map((e) => ({ v: 1, ts, op: "deprecate", id: e.id, reason: `unused for ${days} days` }));
+    DAY = 864e5;
+    historyGap = async (io, days, now2) => {
+      const records = (await loadMetrics(io)).filter((m) => m?.source === "live").map((m) => Date.parse(m.ts)).filter((ts) => Number.isFinite(ts) && ts <= now2.getTime()).sort((a, b) => a - b);
+      const first = records[0];
+      if (first === void 0) return "no task has been measured in this copy yet";
+      const watched = Math.floor((now2.getTime() - first) / DAY);
+      if (watched < days) return `this copy has measured tasks for ${watched} days only, fewer than ${days}`;
+      if (now2.getTime() - records.at(-1) > Math.min(days, 7) * DAY) return "no recent tasks have been measured in this copy";
+      if (!Object.values(await loadUsage(io)).some((u) => u?.seen || u?.helpful || u?.harmful))
+        return "no task in this copy loaded an entry's rule file or judged an entry, so only running a recorded command counts as use here";
+      return void 0;
+    };
+    gcReport = async (io, entries, config, o) => {
+      const quiet = await gcCandidates(io, entries, o.days, o.now);
+      const lines = config.rules.files ? [] : ["Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry."];
+      if (!quiet.length) return { text: [...lines, `Every entry showed a sign of use in the last ${o.days} days.`].join("\n"), retire: [], refused: false };
+      const usage = await loadUsage(io);
+      const undated = quiet.some((entry) => usage[entry.id]?.seen && !usage[entry.id]?.lastSeen);
+      const gap = await historyGap(io, o.days, o.now) ?? (undated ? "older rule-load counters in this copy have no timestamps" : void 0);
+      if (gap) lines.push(`Too little history in this copy to tell unused entries: ${gap}.`);
+      if (gap && !o.force) {
+        lines.push(
+          `${quiet.length} entries show no sign of use in ${o.days} days, but this copy may just not have seen them used, and retiring them changes the ledger everyone shares.`,
+          `${o.apply ? "Nothing retired. " : ""}--force lists them anyway; --apply --force retires them anyway.`
+        );
+        return { text: lines.join("\n"), retire: [], refused: o.apply };
+      }
+      lines.push(...quiet.map((e) => `  \`${e.id}\` [${e.type}] ${e.title}`));
+      if (!o.apply) lines.push(`${quiet.length} entries unused for ${o.days} days. Run with --apply to retire them (they stay in the ledger).`);
+      return { text: lines.join("\n"), retire: o.apply ? quiet : [], refused: false };
+    };
     lint = async (io, entries, config) => {
       const out = [];
       const active = activeEntries(entries);
@@ -2393,7 +2523,9 @@ var init_maintenance = __esm({
       const spent = week.reduce((s, a) => s + a.tokens, 0);
       const usage = await loadUsage(io);
       const met = active.filter((e) => usage[e.id]).length;
-      const neverMet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+      const unmet = config.rules.files ? active.filter((e) => e.type !== "decision" && !stale.has(e.id) && !usage[e.id] && e.created < since) : [];
+      const gap = unmet.length ? await historyGap(io, 7, now2) : void 0;
+      const neverMet = gap ? [] : unmet;
       const wrong = active.filter((e) => (usage[e.id]?.harmful ?? 0) > (usage[e.id]?.helpful ?? 0));
       const warnings = (await lint(io, entries, config)).filter((f) => f.level === "warn");
       const k2 = (n) => n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
@@ -2413,6 +2545,7 @@ var init_maintenance = __esm({
         "## Entries in use",
         `- ${met} of ${active.length} met in a task (rule loaded, command run, or confirmed)`,
         ...neverMet.length ? [`- never met, older than a week: ${neverMet.slice(0, 5).map((e) => `\`${e.id}\` ${e.title}`).join("; ")}${neverMet.length > 5 ? ` and ${neverMet.length - 5} more` : ""}`] : [],
+        ...gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : [],
         ...wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []
       ];
       const memories = await loadMemoryCaches(io);
@@ -2615,15 +2748,28 @@ var init_queue3 = __esm({
 import { randomBytes as randomBytes2, createHash as createHash3 } from "node:crypto";
 import { createServer } from "node:http";
 import { basename } from "node:path";
-var panelSnapshot, script, panelHtml, startPanel;
+var analysisMessage, claudeAnalysis, targetAnalysis, panelSnapshot, script, panelHtml, startPanel;
 var init_panel = __esm({
   "src/cli/panel.ts"() {
     "use strict";
+    init_config();
     init_ledger();
+    init_metrics();
     init_review();
     init_queue();
     init_queue2();
     init_queue3();
+    analysisMessage = (a) => a.error ? `\u0410\u043D\u0430\u043B\u0438\u0437 \u043D\u0435 \u0443\u0434\u0430\u043B\u0441\u044F: ${a.error}` : a.outcome === "skipped" ? "\u041F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E: \u043F\u0440\u043E\u0441\u0442\u0430\u044F \u0437\u0430\u0434\u0430\u0447\u0430" : `\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0430\u043D\u0430\u043B\u0438\u0437: \u0437\u0430\u043F\u0438\u0441\u0430\u043D\u043E ${a.applied}, \u043D\u0430 \u0440\u0435\u0432\u044C\u044E ${a.proposals}`;
+    claudeAnalysis = async (io) => ({
+      enabled: (await loadConfig(io)).enabled,
+      tasks: (await loadAnalyses(io)).map((a) => ({ state: a.error ? "failed" : "done", message: analysisMessage(a), updatedAt: Date.parse(a.ts) })).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 10)
+    });
+    targetAnalysis = (io) => {
+      if (io.target === "codex") return analysisStatus(io);
+      if (io.target === "opencode") return analysisSnapshot(io);
+      if (io.target === "antigravity") return analysisStatus2(io);
+      return claudeAnalysis(io);
+    };
     panelSnapshot = async (io) => {
       const [state, proposals] = await Promise.all([loadState(io), listProposals(io)]);
       const entries = activeEntries(state.entries).map(({ id, type, title: title2, content }) => ({ id, type, title: title2, content }));
@@ -2632,7 +2778,7 @@ var init_panel = __esm({
         entries,
         proposals: proposals.map((p) => ({ id: p.id, text: describeOp(p.op), reason: p.reason })),
         counts: { entries: entries.length, review: proposals.length },
-        analysis: await (io.target === "opencode" ? analysisSnapshot(io) : io.target === "antigravity" ? analysisStatus2(io) : analysisStatus(io)),
+        analysis: await targetAnalysis(io),
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
       };
     };
@@ -2800,8 +2946,9 @@ Usage: archivist <command> [--root <dir>]
                         measure the project's Claude Code sessions before Archivist (from their transcripts)
   stats                 recent tasks against the baseline, and how each entry fares
   health                one look at how Archivist is doing here, and what to do about it
-  gc [--days 60] [--apply]
-                        entries with no sign of use for that long; --apply retires them
+  gc [--days 60] [--apply] [--force]
+                        entries with no sign of use for that long; --apply retires them. When this copy
+                        has too little history to tell, it only says so; --force lists and retires anyway
   lint                  near-duplicates, contradictions, stale entries, decisions without a reason, budgets
   render                regenerate the rule files, index and ADRs from the ledger
   doctor                check the setup
@@ -2910,29 +3057,29 @@ Usage: archivist <command> [--root <dir>]
       console.log(compareText(void 0, b.summary).replace(/^No baseline yet.*\n\n/, "").replace("now (", "before ("));
     };
     gc = async (io, args) => {
-      const o = options(args);
-      const days = Number(o.days ?? 60);
-      const state = await loadState(io);
-      const quiet = await gcCandidates(io, state.entries, days, /* @__PURE__ */ new Date());
-      if (!(await loadConfig(io)).rules.files)
-        console.log("Rule files are off, so no rule load counts as use: unused here means no recorded command was run and no task judged the entry.");
-      if (!quiet.length) {
-        console.log(`Every entry showed a sign of use in the last ${days} days.`);
-        return;
+      const daysArg = options(args).days ?? "60";
+      const days = typeof daysArg === "string" && /^\d+$/.test(daysArg) ? Number(daysArg) : NaN;
+      if (!Number.isSafeInteger(days) || days < 1) {
+        console.error("Usage: archivist gc [--days <positive integer>] [--apply] [--force]");
+        return 2;
       }
-      for (const e of quiet) console.log(`  \`${e.id}\` [${e.type}] ${e.title}`);
-      if (!args.includes("--apply")) {
-        console.log(`${quiet.length} entries unused for ${days} days. Run with --apply to retire them (they stay in the ledger).`);
-        return;
-      }
-      const retired = await withLock(io, async () => {
-        const entries = (await loadState(io)).entries;
-        const still = quiet.filter((e) => entries.get(e.id)?.status === "active");
-        await appendLedger(io, gcRecords(still, days, now()));
-        printRender(await renderAll(io, (await loadState(io)).entries, await loadConfig(io)));
-        return still.length;
-      });
-      console.log(`retired ${retired} entries`);
+      const apply = args.includes("--apply");
+      const check = async () => {
+        const config = await loadConfig(io);
+        const report2 = await gcReport(io, (await loadState(io)).entries, config, {
+          days,
+          now: /* @__PURE__ */ new Date(),
+          apply,
+          force: args.includes("--force")
+        });
+        console.log(report2.text);
+        if (!report2.retire.length) return report2.refused ? 1 : 0;
+        await appendLedger(io, gcRecords(report2.retire, days, now()));
+        printRender(await renderAll(io, (await loadState(io)).entries, config));
+        console.log(`retired ${report2.retire.length} entries`);
+        return 0;
+      };
+      return apply ? withLock(io, check) : check();
     };
     claudeVersion = () => {
       try {
@@ -3038,8 +3185,7 @@ Usage: archivist <command> [--root <dir>]
           console.log(await healthText(io, (await loadState(io)).entries, await loadConfig(io), /* @__PURE__ */ new Date()));
           return 0;
         case "gc":
-          await gc(io, rest);
-          return 0;
+          return gc(io, rest);
         case "lint": {
           const findings = await lint(io, (await loadState(io)).entries, await loadConfig(io));
           for (const f of findings) console.log(`${f.level === "warn" ? "\u2718" : "\xB7"} ${f.text}`);

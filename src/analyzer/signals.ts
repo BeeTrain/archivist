@@ -1,5 +1,6 @@
 // Deterministic waste signals, computed before any model call.
 import type { Config } from "../core/config.js";
+import { redact } from "../core/privacy.js";
 import { addUsage, emptyUsage, type Segment, type Usage } from "../core/types.js";
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -91,7 +92,7 @@ export const signalsText = (s: Signals): string => {
   if (s.repeatedReads.length) lines.push(`re-read: ${s.repeatedReads.map((r) => `${r.file}×${r.times}`).join(", ")}`);
   for (const f of s.failedCommands.slice(0, 10)) lines.push(`failed command: ${f.command}${f.error ? ` → ${f.error}` : ""}`);
   for (const r of s.recoveredCommands) lines.push(`recovered: \`${r.failed}\` failed, then \`${r.succeeded}\` worked`);
-  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${c.slice(0, 200)}`);
+  for (const c of s.corrections.slice(0, 5)) lines.push(`user correction?: ${redact(c).text.slice(0, 200)}`);
   if (s.rulesLoaded.length) lines.push(`archivist rules loaded: ${s.rulesLoaded.join(", ")}`);
   return lines.join("\n");
 };

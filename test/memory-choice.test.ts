@@ -88,6 +88,14 @@ describe("choosing the memory", () => {
     expect(choose({ memory: "mem0", url, cloudProjects: [project] }, { envKey: "k-env" })).toMatchObject({ kind: "mem0", cloud: true, allowed: true });
   });
 
+  it("uses the canonical HTTPS origin for a cloud address with a DNS root dot", () => {
+    const cloud = { memory: "mem0" as const, cloudProjects: [project] };
+    expect(choose({ ...cloud, url: "HTTPS://API.MEM0.AI.:443/team" }, { envKey: "k-env" })).toMatchObject({
+      kind: "mem0", base: "https://api.mem0.ai/team", cloud: true, allowed: true,
+    });
+    expect(choose({ ...cloud, url: "http://api.mem0.ai." }, { envKey: "k-env" })).toMatchObject({ kind: "none", why: expect.stringContaining("https://") });
+  });
+
   it("reads MEM0_API_KEY for the cloud written with a trailing dot", async () => {
     const asked: string[] = [];
     const lookup = { openVikingServer: async () => undefined, cloudKey: async () => (asked.push("MEM0_API_KEY"), "k-env"), project: async () => project };

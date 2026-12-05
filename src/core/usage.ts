@@ -13,6 +13,7 @@ export interface EntryUsage {
   helpful: number;
   harmful: number;
   lastUsed?: string;
+  lastSeen?: string;
 }
 
 export type UsageMap = Record<string, EntryUsage>;
@@ -30,17 +31,26 @@ export const saveUsage = async (io: Io, u: UsageMap): Promise<void> => io.write(
 const bump = (u: UsageMap, id: string, field: "seen" | "used" | "helpful" | "harmful", ts?: string): void => {
   const e = (u[id] ??= { seen: 0, used: 0, helpful: 0, harmful: 0 });
   e[field]++;
-  if (ts && field !== "seen") e.lastUsed = ts;
+  if (ts && field === "seen") e.lastSeen = ts;
+  else if (ts) e.lastUsed = ts;
 };
 
-/** The first code span of an entry's content, as words: `pnpm vitest run <path>` → ["pnpm", "vitest", "run"]. */
-const commandWords = (content: string): string[] =>
-  (content.match(/`([^`]+)`/)?.[1] ?? "")
-    .split(/\s+/)
-    .filter((w) => w && !/^[<[{]/.test(w))
-    .slice(0, 3);
+const recordedCommand = (content: string): { words: string[]; takesArgs: boolean } => {
+  const all = (content.match(/`([^`]+)`/)?.[1] ?? "").split(/\s+/).filter(Boolean);
+  const words = all.filter((w) => !/^[<[{]/.test(w)).slice(0, 3);
+  return { words, takesArgs: all.length > words.length };
+};
 
 const lastStep = (cmd: string): string => (cmd.split(/&&|;/).at(-1) ?? cmd).trim();
+
+const ranAs = ({ words, takesArgs }: ReturnType<typeof recordedCommand>, ran: string): boolean => {
+  if (words.length >= 2) {
+    const prefix = words.join(" ");
+    return ran === prefix || ran.startsWith(prefix + " ");
+  }
+  const [word] = words;
+  return word !== undefined && (ran === word || (takesArgs && ran.startsWith(`${word} `)));
+};
 
 /** A command entry counts as used when a task ran a command that starts the way the recorded one does. */
 export const commandsUsed = (entries: Entry[], tools: ToolEvent[]): string[] => {
@@ -48,8 +58,8 @@ export const commandsUsed = (entries: Entry[], tools: ToolEvent[]): string[] => 
   return entries
     .filter((e) => e.type === "command")
     .filter((e) => {
-      const words = commandWords(e.content);
-      return words.length >= 2 && ran.some((r) => r.startsWith(words.join(" ")));
+      const recorded = recordedCommand(e.content);
+      return ran.some((r) => ranAs(recorded, r));
     })
     .map((e) => e.id);
 };
@@ -64,7 +74,7 @@ export const recordUse = (
   u: UsageMap,
   args: { seen: string[]; used: string[]; feedback: Feedback[]; known: Set<string>; ts: string },
 ): string[] => {
-  for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen");
+  for (const id of new Set(args.seen)) if (args.known.has(id)) bump(u, id, "seen", args.ts);
   for (const id of new Set(args.used)) if (args.known.has(id)) bump(u, id, "used", args.ts);
   for (const f of args.feedback) if (args.known.has(f.id)) bump(u, f.id, f.verdict, args.ts);
   return Object.entries(u)
@@ -75,6 +85,6 @@ export const recordUse = (
 /** Entries no task has used, confirmed or found helpful for `days`, counted from their last sign of life. */
 export const unusedFor = (entries: Entry[], u: UsageMap, days: number, now: Date): Entry[] =>
   entries.filter((e) => {
-    const last = [u[e.id]?.lastUsed, e.updated, e.created].filter(Boolean).sort().at(-1)!;
+    const last = [u[e.id]?.lastUsed, u[e.id]?.lastSeen, e.updated, e.created].filter(Boolean).sort().at(-1)!;
     return now.getTime() - new Date(last).getTime() > days * 86_400_000;
   });
