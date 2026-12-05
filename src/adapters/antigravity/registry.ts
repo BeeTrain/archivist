@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export interface WorkspaceRegistry {
-  v: 1;
+  v: 2;
   lastRoot?: string;
   projects: { root: string; updatedAt: string }[];
   conversations: Record<string, { root: string; updatedAt: string }>;
@@ -20,21 +20,21 @@ export const hashId = (s: string): string => createHash("sha256").update(s).dige
 export const registryPath = (): string =>
   process.env.ARCHIVIST_ANTIGRAVITY_STATE || join(homedir(), ".gemini", "antigravity", "archivist-state.json");
 
-const emptyRegistry = (): WorkspaceRegistry => ({ v: 1, projects: [], conversations: {} });
+const emptyRegistry = (): WorkspaceRegistry => ({ v: 2, projects: [], conversations: {} });
 
 export const readRegistry = async (): Promise<WorkspaceRegistry> => {
   try {
     const raw = await readFile(registryPath(), "utf8");
     const parsed = JSON.parse(raw) as Partial<WorkspaceRegistry>;
     return {
-      v: 1,
+      v: 2,
       ...(typeof parsed.lastRoot === "string" ? { lastRoot: parsed.lastRoot } : {}),
       projects: Array.isArray(parsed.projects)
         ? parsed.projects.filter((p): p is { root: string; updatedAt: string } => Boolean(p && typeof p.root === "string"))
         : [],
       conversations:
-        parsed.conversations && typeof parsed.conversations === "object"
-          ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id]) => HASHED.test(id)))
+        parsed.v === 2 && parsed.conversations && typeof parsed.conversations === "object"
+          ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id, item]) => HASHED.test(id) && typeof item?.root === "string" && typeof item.updatedAt === "string"))
           : {},
     };
   } catch {

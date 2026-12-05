@@ -1,3 +1,105 @@
+// src/core/text.ts
+var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
+var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
+var jaccard = (a, b) => {
+  const A = new Set(tokens(a));
+  const B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size + B.size - inter);
+};
+var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
+var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
+var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
+var stemSet = (s) => new Set(searchTokens(s));
+var stemSimilarity = (a, b) => {
+  const A = stemSet(a);
+  const B = stemSet(b);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
+};
+var coverage = (text, source) => {
+  const A = stemSet(text);
+  const B = stemSet(source);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size || 1);
+};
+var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
+var ticketRef = (s) => {
+  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
+  return void 0;
+};
+var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
+var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
+  const docTokens = docs.map(searchTokens);
+  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+  const q = [...new Set(searchTokens(query))];
+  return docTokens.map((d, index) => {
+    const tf = /* @__PURE__ */ new Map();
+    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score2 = 0;
+    for (const t of q) {
+      const f = tf.get(t);
+      if (!f) continue;
+      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
+      score2 += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
+    }
+    return { index, score: score2 };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
+};
+var globToRegExp = (glob) => {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        re += ".*";
+        i++;
+        if (glob[i + 1] === "/") i++;
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+};
+
+// src/core/privacy.ts
+var MASK = "[redacted]";
+var SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
+];
+var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
+var redact = (text) => {
+  let count = 0;
+  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
+    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
+    count++;
+    return `${name}${sep}${q}${MASK}${q}`;
+  });
+  for (const re of SECRETS) {
+    out = out.replace(re, (m) => {
+      count++;
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
+    });
+  }
+  return { text: out, count };
+};
+var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
+
 // src/core/io.ts
 var targetPaths = (target = "claude") => ({
   rules: target === "claude" ? ".claude/rules/archivist" : `.archivist/${target}/rules`,
@@ -40,6 +142,20 @@ var withLocalIgnored = (io) => {
       await io.write(path, text);
     }
   };
+};
+
+// src/core/capture.ts
+var mentionsExcluded = (line, excluded, root2) => {
+  const excludedPath = (value) => {
+    const path = (root2 ? relPath(root2, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+    return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+  };
+  if (!excluded.length || !line) return false;
+  if (excludedPath(line.trim())) return true;
+  for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+    if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+  }
+  return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
 };
 
 // src/core/config.ts
@@ -145,108 +261,6 @@ var nextAdr = (entries) => {
   return max + 1;
 };
 var activeEntries = (entries) => [...entries.values()].filter((e) => e.status === "active");
-
-// src/core/text.ts
-var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
-var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
-var jaccard = (a, b) => {
-  const A = new Set(tokens(a));
-  const B = new Set(tokens(b));
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size + B.size - inter);
-};
-var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
-var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
-var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
-var stemSet = (s) => new Set(searchTokens(s));
-var stemSimilarity = (a, b) => {
-  const A = stemSet(a);
-  const B = stemSet(b);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
-};
-var coverage = (text, source) => {
-  const A = stemSet(text);
-  const B = stemSet(source);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size || 1);
-};
-var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
-var ticketRef = (s) => {
-  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
-  return void 0;
-};
-var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
-var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
-  const docTokens = docs.map(searchTokens);
-  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
-  const q = [...new Set(searchTokens(query))];
-  return docTokens.map((d, index) => {
-    const tf = /* @__PURE__ */ new Map();
-    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
-    let score2 = 0;
-    for (const t of q) {
-      const f = tf.get(t);
-      if (!f) continue;
-      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
-      score2 += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
-    }
-    return { index, score: score2 };
-  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
-};
-var globToRegExp = (glob) => {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i++;
-        if (glob[i + 1] === "/") i++;
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`);
-};
-
-// src/core/privacy.ts
-var MASK = "[redacted]";
-var SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
-];
-var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
-var redact = (text) => {
-  let count = 0;
-  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
-    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
-    count++;
-    return `${name}${sep}${q}${MASK}${q}`;
-  });
-  for (const re of SECRETS) {
-    out = out.replace(re, (m) => {
-      count++;
-      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
-    });
-  }
-  return { text: out, count };
-};
-var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
 
 // src/core/args.ts
 var splitArgs = (s) => {
@@ -1828,27 +1842,55 @@ var withLine = (lines, line, at, max = LOG_LINES) => [...lines ?? [], `${at.toIS
 var shouldRecount = (kind) => kind !== "event";
 var countsText = (entries, queued) => entries || queued ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}` : void 0;
 
-// src/core/capture.ts
-var mentionsExcluded = (line, excluded, root2) => line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-  const path = word.replace(root2 + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-  return path && isExcluded(path, excluded);
-});
+// src/core/project-docs.ts
+var ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+var MAX_FILE_CHARS = 5e4;
+var MAX_LINKED_DOCS = 24;
+var GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+async function readProjectDocs(io, excluded) {
+  const docs = /* @__PURE__ */ new Map();
+  const read = async (path) => {
+    const text = await io.read(path);
+    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
+  };
+  for (const path of ROOT_DOCS) {
+    if (!isExcluded(path, excluded)) await read(path);
+  }
+  const readme = docs.get("README.md") ?? "";
+  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
+  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
+  const subdirectories = new Set(await io.list("docs", "dir"));
+  const checked = /* @__PURE__ */ new Map();
+  for (const path of links) {
+    const name = path.split("/").at(-1);
+    const directory = path.slice(0, -(name.length + 1));
+    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
+    let files = checked.get(directory);
+    if (!files) {
+      files = new Set(await io.list(directory, "file"));
+      checked.set(directory, files);
+    }
+    if (files.has(name)) await read(path);
+  }
+  return [...docs.values()];
+}
 
 // src/analyzer/digest.ts
+var shorten = (text, limit) => truncate(redact(text).text, limit);
 var toolLine = (t) => {
   const i = t.input;
   const target = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-  const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-  return `  \xB7 ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
+  const err = t.isError ? ` \u2717 ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+  return `  \xB7 ${t.tool}(${shorten(target.replace(/\s+/g, " "), 160)})${err}`;
 };
-var touchesExcluded = (input, excluded, root2) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root2));
+var touchesExcluded = (input, excluded, root2) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root2));
 var digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
   const out = [];
   for (const m of messages) {
-    if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+    if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
-      if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
+      if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");
@@ -1860,11 +1902,11 @@ ${text.slice(-maxChars * 0.6)}`;
 var digestFromSegment = (seg2) => {
   const out = [];
   seg2.prompts.forEach((p, i) => {
-    out.push(`USER: ${truncate(p.trim(), 1500)}`);
+    out.push(`USER: ${shorten(p.trim(), 1500)}`);
     const a = seg2.answers[i];
-    if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+    if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
   });
-  for (const t of seg2.tools) out.push(`  \xB7 ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
+  for (const t of seg2.tools) out.push(`  \xB7 ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
   return out.join("\n");
 };
 var sliceTask = (messages, firstPrompt, fallback = 200) => {
@@ -2102,7 +2144,6 @@ var signalsText = (s) => {
 };
 
 // src/analyzer/pipeline.ts
-var DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 var TOP_K = 15;
 var toUsage = (u) => addUsage(emptyUsage(), u ?? {});
 var CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -2121,17 +2162,17 @@ var pickCandidates = (entries, seg2, edits, k2 = TOP_K) => {
   return out;
 };
 var alreadyAnalysed = async (io, segment2) => (await loadAnalyses(io)).some((a) => a.segment === segment2) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment2) || (await listProposals(io)).some((p) => p.src?.segment === segment2);
-var readDocs = async (io, excluded) => {
-  const out = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 5e4));
-  }
-  return out;
-};
 var analyzeSegment = async (args) => {
-  const { io, llm, config, segment: seg2, now } = args;
+  const { io, llm, config, segment: segment2, now } = args;
+  const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+  const seg2 = {
+    ...segment2,
+    tools: segment2.tools.map((tool) => ({
+      ...tool,
+      target: excluded(tool.target) ? void 0 : tool.target,
+      error: excluded(tool.error) ? void 0 : tool.error
+    }))
+  };
   const ts = now.toISOString();
   const signals = computeSignals(seg2);
   let usage = emptyUsage();
@@ -2188,9 +2229,10 @@ ${notes.slice(-24e3)}`;
     expired.length ? `${expired.length} unreviewed proposals expired` : "",
     remembered.note ?? ""
   ].filter(Boolean).join("; ") || void 0;
+  const measured = redact(signalsText(signals)).text;
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
     maxTokens: 2500
   });
   const curateUsage = toUsage(c.usage);
@@ -2199,6 +2241,7 @@ ${notes.slice(-24e3)}`;
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
   return withLock(io, async () => {
     if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
     const state2 = await loadState(io);
@@ -2209,13 +2252,13 @@ ${notes.slice(-24e3)}`;
       entries: state2.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
+      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -2331,7 +2374,7 @@ var toolTarget = (root2, tool, input, exclude) => {
   const i = input ?? {};
   const v = i.file_path ?? i.notebook_path ?? i.command ?? i.pattern ?? i.path ?? i.url;
   if (typeof v !== "string") return void 0;
-  if (tool === "Bash") return redact(truncate(v.replace(/\s+/g, " ").trim(), 200)).text;
+  if (tool === "Bash") return mentionsExcluded(v, exclude, root2) ? void 0 : truncate(redact(v.replace(/\s+/g, " ").trim()).text, 200);
   const rel = relPath(root2, v);
   return isExcluded(rel, exclude) ? void 0 : rel;
 };
@@ -2377,10 +2420,10 @@ function makeIo($, base) {
     async exists(p) {
       return await $.fs.exists(abs(p));
     },
-    async list(dir) {
+    async list(dir, kind) {
       if (!await $.fs.exists(abs(dir))) return [];
       const entries = await $.fs.list(abs(dir));
-      return entries.map((e) => e.name);
+      return entries.filter((e) => !kind || e.kind === kind).map((e) => e.name);
     },
     mutex: {
       async claim(p) {
@@ -2706,6 +2749,10 @@ function register(on, options) {
       if (!key.startsWith(SEG_KEY)) continue;
       const s = await $.store.get(key);
       if (s?.root !== root) continue;
+      if (!cfg.enabled) {
+        await $.store.delete(key);
+        continue;
+      }
       if (key !== segKey(s.seg)) {
         await $.store.set(segKey(s.seg), s);
         await $.store.delete(key);
@@ -2736,13 +2783,13 @@ function register(on, options) {
       ownTurns.add(e.turnId);
       return next(e);
     }
+    idle?.cancel();
+    idle = void 0;
     cfg = await loadConfig(makeIo($, root));
     if (!cfg.enabled) {
       await dropSegment($);
       return next(e);
     }
-    idle?.cancel();
-    idle = void 0;
     seg ??= newSegment();
     seg.prompts.push(e.text);
     return next(e);
@@ -2760,7 +2807,7 @@ function register(on, options) {
   }).catch(($, e, next) => next(e));
   on("classic.PostToolUseFailure", async ($, e, next) => {
     if (seg && !e.is_interrupt) {
-      const ev = { tool: e.tool_name, ok: false, error: redact(truncate(e.error.replace(/\s+/g, " "), 300)).text };
+      const ev = { tool: e.tool_name, ok: false, error: mentionsExcluded(e.error, cfg.privacy.excludePaths, root) ? void 0 : truncate(redact(e.error.replace(/\s+/g, " ")).text, 300) };
       const target = toolTarget(root, e.tool_name, e.tool_input, cfg.privacy.excludePaths);
       if (target) ev.target = target;
       if (e.agent_id) ev.agent = e.agent_id;
@@ -2784,7 +2831,7 @@ function register(on, options) {
       if (!config.enabled) await dropSegment($);
       else {
         seg.turns.push({ turnId: e.turnId, durationMs: e.durationMs, usage: addUsage(emptyUsage(), toUsage2(e.usage)) });
-        if (e.answer) seg.answers.push(truncate(e.answer, 2e3));
+        if (e.answer) seg.answers.push(truncate(redact(e.answer).text, 2e3));
         await saveSegment($);
         idle?.cancel();
         idle = $.clock.after(config.analyzer.idleSeconds * 1e3, async () => {

@@ -25,6 +25,10 @@ var PATHS = {
   coreRule: ".claude/rules/archivist/core.md"
 };
 var joinPath = (...parts) => parts.filter(Boolean).join("/").replace(/\/{2,}/g, "/");
+var relPath = (root, path) => {
+  const r = root.endsWith("/") ? root : `${root}/`;
+  return path.startsWith(r) ? path.slice(r.length) : path;
+};
 var withLocalIgnored = (io) => {
   let checked = false;
   const guard = async () => {
@@ -110,9 +114,12 @@ var rawNodeIo = (root) => ({
   async exists(p) {
     return existsSync(join(root, p));
   },
-  async list(dir) {
+  async list(dir, kind) {
     try {
-      return await readdir(join(root, dir));
+      const path = join(root, dir);
+      if (!kind) return await readdir(path);
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
     } catch {
       return [];
     }
@@ -161,6 +168,127 @@ var findRoot = (start) => {
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir as mkdir2, readFile as readFile2, rename, utimes } from "node:fs/promises";
 import { join as join3 } from "node:path";
+
+// src/core/text.ts
+var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
+var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
+var jaccard = (a, b) => {
+  const A = new Set(tokens(a));
+  const B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size + B.size - inter);
+};
+var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
+var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
+var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
+var stemSet = (s) => new Set(searchTokens(s));
+var stemSimilarity = (a, b) => {
+  const A = stemSet(a);
+  const B = stemSet(b);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
+};
+var coverage = (text, source) => {
+  const A = stemSet(text);
+  const B = stemSet(source);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size || 1);
+};
+var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
+var ticketRef = (s) => {
+  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
+  return void 0;
+};
+var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
+var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
+  const docTokens = docs.map(searchTokens);
+  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+  const q = [...new Set(searchTokens(query))];
+  return docTokens.map((d, index) => {
+    const tf = /* @__PURE__ */ new Map();
+    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score = 0;
+    for (const t of q) {
+      const f = tf.get(t);
+      if (!f) continue;
+      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
+      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
+    }
+    return { index, score };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
+};
+var globToRegExp = (glob) => {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        re += ".*";
+        i++;
+        if (glob[i + 1] === "/") i++;
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+};
+
+// src/core/privacy.ts
+var MASK = "[redacted]";
+var SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
+];
+var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
+var redact = (text) => {
+  let count = 0;
+  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
+    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
+    count++;
+    return `${name}${sep}${q}${MASK}${q}`;
+  });
+  for (const re of SECRETS) {
+    out = out.replace(re, (m) => {
+      count++;
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
+    });
+  }
+  return { text: out, count };
+};
+var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
+
+// src/core/capture.ts
+var mentionsExcluded = (line, excluded, root) => {
+  const excludedPath = (value) => {
+    const path = (root ? relPath(root, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+    return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+  };
+  if (!excluded.length || !line) return false;
+  if (excludedPath(line.trim())) return true;
+  for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+    if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+  }
+  return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
+};
+var safeText = (value, excluded, root, max = 6e3) => {
+  if (typeof value !== "string") return "";
+  const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
+  return redact(lines.join("\n")).text.slice(0, max);
+};
 
 // src/core/ledger.ts
 var parseLedger = (text) => {
@@ -242,76 +370,6 @@ var withLock = async (io, fn, waitMs = WAIT_MS) => {
   } finally {
     await m.release(LOCK);
   }
-};
-
-// src/core/text.ts
-var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
-var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
-var jaccard = (a, b) => {
-  const A = new Set(tokens(a));
-  const B = new Set(tokens(b));
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size + B.size - inter);
-};
-var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
-var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
-var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
-var stemSet = (s) => new Set(searchTokens(s));
-var stemSimilarity = (a, b) => {
-  const A = stemSet(a);
-  const B = stemSet(b);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
-};
-var coverage = (text, source) => {
-  const A = stemSet(text);
-  const B = stemSet(source);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size || 1);
-};
-var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
-var ticketRef = (s) => {
-  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
-  return void 0;
-};
-var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
-var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
-  const docTokens = docs.map(searchTokens);
-  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
-  const q = [...new Set(searchTokens(query))];
-  return docTokens.map((d, index) => {
-    const tf = /* @__PURE__ */ new Map();
-    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
-    let score = 0;
-    for (const t of q) {
-      const f = tf.get(t);
-      if (!f) continue;
-      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
-      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
-    }
-    return { index, score };
-  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
-};
-var globToRegExp = (glob) => {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i++;
-        if (glob[i + 1] === "/") i++;
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`);
 };
 
 // src/core/usage.ts
@@ -549,38 +607,6 @@ var renderAll = async (io, entries, config) => {
 // src/core/memory.ts
 var messageOf = (err) => err instanceof Error ? err.message : String(err);
 
-// src/core/privacy.ts
-var MASK = "[redacted]";
-var SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
-];
-var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
-var redact = (text) => {
-  let count = 0;
-  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
-    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
-    count++;
-    return `${name}${sep}${q}${MASK}${q}`;
-  });
-  for (const re of SECRETS) {
-    out = out.replace(re, (m) => {
-      count++;
-      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
-    });
-  }
-  return { text: out, count };
-};
-var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
-
 // src/core/memory-search.ts
 var QUERY_PROMPT_CHARS = 200;
 var FILES_IN_QUERY = 5;
@@ -621,6 +647,39 @@ var factsForTask = async (memory, task) => {
     return { facts: [], note: `memory search failed: ${messageOf(err)}` };
   }
 };
+
+// src/core/project-docs.ts
+var ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+var MAX_FILE_CHARS = 5e4;
+var MAX_LINKED_DOCS = 24;
+var GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+async function readProjectDocs(io, excluded) {
+  const docs = /* @__PURE__ */ new Map();
+  const read = async (path) => {
+    const text = await io.read(path);
+    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
+  };
+  for (const path of ROOT_DOCS) {
+    if (!isExcluded(path, excluded)) await read(path);
+  }
+  const readme = docs.get("README.md") ?? "";
+  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
+  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
+  const subdirectories = new Set(await io.list("docs", "dir"));
+  const checked = /* @__PURE__ */ new Map();
+  for (const path of links) {
+    const name = path.split("/").at(-1);
+    const directory = path.slice(0, -(name.length + 1));
+    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
+    let files = checked.get(directory);
+    if (!files) {
+      files = new Set(await io.list(directory, "file"));
+      checked.set(directory, files);
+    }
+    if (files.has(name)) await read(path);
+  }
+  return [...docs.values()];
+}
 
 // src/core/types.ts
 var ENTRY_TYPES = ["command", "gotcha", "decision", "procedure"];
@@ -994,32 +1053,22 @@ var expireProposals = async (io, config, now) => {
   return gone;
 };
 
-// src/core/capture.ts
-var mentionsExcluded = (line, excluded, root) => line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-  const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-  return path && isExcluded(path, excluded);
-});
-var safeText = (value, excluded, root, max = 6e3) => {
-  if (typeof value !== "string") return "";
-  const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
-  return redact(lines.join("\n")).text.slice(0, max);
-};
-
 // src/analyzer/digest.ts
+var shorten = (text, limit) => truncate(redact(text).text, limit);
 var toolLine = (t) => {
   const i = t.input;
   const target = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-  const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-  return `  \xB7 ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
+  const err = t.isError ? ` \u2717 ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+  return `  \xB7 ${t.tool}(${shorten(target.replace(/\s+/g, " "), 160)})${err}`;
 };
-var touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
+var touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
 var digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
   const out = [];
   for (const m of messages) {
-    if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+    if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
-      if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
+      if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");
@@ -1031,11 +1080,11 @@ ${text.slice(-maxChars * 0.6)}`;
 var digestFromSegment = (seg) => {
   const out = [];
   seg.prompts.forEach((p, i) => {
-    out.push(`USER: ${truncate(p.trim(), 1500)}`);
+    out.push(`USER: ${shorten(p.trim(), 1500)}`);
     const a = seg.answers[i];
-    if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+    if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
   });
-  for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
+  for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
   return out.join("\n");
 };
 var sliceTask = (messages, firstPrompt, fallback = 200) => {
@@ -1261,7 +1310,6 @@ var signalsText = (s) => {
 };
 
 // src/analyzer/pipeline.ts
-var DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 var TOP_K = 15;
 var toUsage = (u) => addUsage(emptyUsage(), u ?? {});
 var CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -1280,17 +1328,17 @@ var pickCandidates = (entries, seg, edits, k2 = TOP_K) => {
   return out;
 };
 var alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
-var readDocs = async (io, excluded) => {
-  const out = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 5e4));
-  }
-  return out;
-};
 var analyzeSegment = async (args) => {
-  const { io, llm, config, segment: seg, now } = args;
+  const { io, llm, config, segment, now } = args;
+  const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+  const seg = {
+    ...segment,
+    tools: segment.tools.map((tool) => ({
+      ...tool,
+      target: excluded(tool.target) ? void 0 : tool.target,
+      error: excluded(tool.error) ? void 0 : tool.error
+    }))
+  };
   const ts = now.toISOString();
   const signals = computeSignals(seg);
   let usage = emptyUsage();
@@ -1347,9 +1395,10 @@ ${notes.slice(-24e3)}`;
     expired.length ? `${expired.length} unreviewed proposals expired` : "",
     remembered.note ?? ""
   ].filter(Boolean).join("; ") || void 0;
+  const measured = redact(signalsText(signals)).text;
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
     maxTokens: 2500
   });
   const curateUsage = toUsage(c.usage);
@@ -1358,6 +1407,7 @@ ${notes.slice(-24e3)}`;
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
   return withLock(io, async () => {
     if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
     const state2 = await loadState(io);
@@ -1368,13 +1418,13 @@ ${notes.slice(-24e3)}`;
       entries: state2.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
+      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -1793,16 +1843,16 @@ var MAX_CONVERSATIONS = 200;
 var HASHED = /^[a-f0-9]{32}$/;
 var hashId = (s) => createHash2("sha256").update(s).digest("hex").slice(0, 32);
 var registryPath = () => process.env.ARCHIVIST_ANTIGRAVITY_STATE || join4(homedir(), ".gemini", "antigravity", "archivist-state.json");
-var emptyRegistry = () => ({ v: 1, projects: [], conversations: {} });
+var emptyRegistry = () => ({ v: 2, projects: [], conversations: {} });
 var readRegistry = async () => {
   try {
     const raw = await readFile3(registryPath(), "utf8");
     const parsed = JSON.parse(raw);
     return {
-      v: 1,
+      v: 2,
       ...typeof parsed.lastRoot === "string" ? { lastRoot: parsed.lastRoot } : {},
       projects: Array.isArray(parsed.projects) ? parsed.projects.filter((p) => Boolean(p && typeof p.root === "string")) : [],
-      conversations: parsed.conversations && typeof parsed.conversations === "object" ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id]) => HASHED.test(id))) : {}
+      conversations: parsed.v === 2 && parsed.conversations && typeof parsed.conversations === "object" ? Object.fromEntries(Object.entries(parsed.conversations).filter(([id, item]) => HASHED.test(id) && typeof item?.root === "string" && typeof item.updatedAt === "string")) : {}
     };
   } catch {
     return emptyRegistry();
@@ -2046,7 +2096,7 @@ var proposalView = (proposal, entries) => {
     reason: proposal.reason?.replace(/^(?:codex|opencode|antigravity|adapter): review required$/i, "\u041E\u0436\u0438\u0434\u0430\u0435\u0442 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438").replaceAll("evidence file not found:", "\u041D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0430\u044E\u0449\u0438\u0439 \u0444\u0430\u0439\u043B:") ?? null
   };
 };
-var readDocs2 = async (io) => {
+var readDocs = async (io) => {
   const out = [];
   for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md"]) {
     const t = await io.read(p);
@@ -2154,7 +2204,7 @@ var uiInit = async (rootInput) => {
       entries: state.entries,
       io,
       config,
-      docs: await readDocs2(io),
+      docs: await readDocs(io),
       now: (/* @__PURE__ */ new Date()).toISOString(),
       source: "init"
     });
@@ -2266,7 +2316,7 @@ var uiRegisterProject = async (rootInput, conversationId) => {
 // src/adapters/antigravity/mcp.ts
 var PANEL_RESOURCE_URI = "ui://archivist/panel.html";
 var PANEL_MIME_TYPE = "text/html;profile=mcp-app";
-var MCP_SERVER_VERSION = "1.9.2";
+var MCP_SERVER_VERSION = "1.9.3";
 var APP_ONLY_META = { ui: { visibility: ["app"] } };
 var MCP_TOOLS = [
   {

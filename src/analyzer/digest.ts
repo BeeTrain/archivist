@@ -1,17 +1,20 @@
 // A compact text of the task for the cheap model, when the full-context reflect is not available.
 import { mentionsExcluded } from "../core/capture.js";
+import { redact } from "../core/privacy.js";
 import { truncate } from "../core/text.js";
 import type { Message, Segment } from "../core/types.js";
+
+const shorten = (text: string, limit: number): string => truncate(redact(text).text, limit);
 
 const toolLine = (t: { tool: string; input: Record<string, unknown>; isError?: boolean; text?: string }): string => {
   const i = t.input;
   const target = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-  const err = t.isError ? ` ✗ ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-  return `  · ${t.tool}(${truncate(target.replace(/\s+/g, " "), 160)})${err}`;
+  const err = t.isError ? ` ✗ ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+  return `  · ${t.tool}(${shorten(target.replace(/\s+/g, " "), 160)})${err}`;
 };
 
 const touchesExcluded = (input: Record<string, unknown>, excluded: string[], root: string): boolean =>
-  [input.file_path, input.notebook_path, input.command, input.pattern, input.path]
+  [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description]
     .filter((v): v is string => typeof v === "string")
     .some((v) => mentionsExcluded(v, excluded, root));
 
@@ -23,10 +26,10 @@ export const digestFromMessages = (
 ): string => {
   const out: string[] = [];
   for (const m of messages) {
-    if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+    if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
     if (m.role === "assistant") {
-      if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
+      if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+      for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
     }
   }
   let text = out.join("\n");
@@ -39,11 +42,11 @@ export const digestFromMessages = (
 export const digestFromSegment = (seg: Segment): string => {
   const out: string[] = [];
   seg.prompts.forEach((p, i) => {
-    out.push(`USER: ${truncate(p.trim(), 1500)}`);
+    out.push(`USER: ${shorten(p.trim(), 1500)}`);
     const a = seg.answers[i];
-    if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+    if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
   });
-  for (const t of seg.tools) out.push(`  · ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` ✗ ${t.error ?? ""}`}`);
+  for (const t of seg.tools) out.push(`  · ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` ✗ ${t.error ?? ""}`}`);
   return out.join("\n");
 };
 

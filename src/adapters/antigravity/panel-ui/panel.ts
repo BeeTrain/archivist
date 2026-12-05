@@ -72,7 +72,7 @@ const state: {
   refreshing: false,
 };
 
-const app = new App({ name: "Archivist", version: "1.9.2" }, {});
+const app = new App({ name: "Archivist", version: "1.9.3" }, {});
 
 const applyHost = (ctx: ReturnType<App["getHostContext"]>) => {
   if (!ctx) return;

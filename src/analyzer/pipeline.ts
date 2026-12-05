@@ -1,10 +1,12 @@
 // Segment → signals → (gate) → reflect → curate → validate → ledger → views → report.
+import { mentionsExcluded } from "../core/capture.js";
 import type { Config } from "../core/config.js";
 import { PATHS, joinPath, type Io, type Llm } from "../core/io.js";
 import { activeEntries, appendLedger, loadState, parseLedger } from "../core/ledger.js";
 import { withLock } from "../core/lock.js";
 import { factsForTask, type MemoryReader } from "../core/memory-search.js";
-import { redact, isExcluded } from "../core/privacy.js";
+import { redact } from "../core/privacy.js";
+import { readProjectDocs } from "../core/project-docs.js";
 import { groupAreas, renderAll } from "../core/render.js";
 import { appendAnalysis, appendMetrics, loadAnalyses, loadMetrics, toMetrics } from "../core/metrics.js";
 import { commandsUsed, loadUsage, recordUse, saveUsage } from "../core/usage.js";
@@ -18,7 +20,6 @@ import { CURATE_SYSTEM, curatePrompt, reflectPrompt } from "./prompts.js";
 import { reportMarkdown, type Report } from "./report.js";
 import { computeSignals, isTrivial, signalsText } from "./signals.js";
 
-const DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
 const TOP_K = 15;
 
 export type AnalysisResult =
@@ -52,16 +53,6 @@ const alreadyAnalysed = async (io: Io, segment: string): Promise<boolean> =>
   parseLedger((await io.read(PATHS.ledger)) ?? "").records.some((r) => r.src?.segment === segment) ||
   (await listProposals(io)).some((p) => p.src?.segment === segment);
 
-const readDocs = async (io: Io, excluded: string[]): Promise<string[]> => {
-  const out: string[] = [];
-  for (const p of DOCS) {
-    if (isExcluded(p, excluded)) continue;
-    const t = await io.read(p);
-    if (t) out.push(t.slice(0, 50_000));
-  }
-  return out;
-};
-
 export const analyzeSegment = async (args: {
   io: Io;
   llm: Llm;
@@ -76,7 +67,16 @@ export const analyzeSegment = async (args: {
   shouldCommit?: () => Promise<boolean>;
   now: Date;
 }): Promise<AnalysisResult> => {
-  const { io, llm, config, segment: seg, now } = args;
+  const { io, llm, config, segment, now } = args;
+  const excluded = (text: string | undefined) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+  const seg = {
+    ...segment,
+    tools: segment.tools.map((tool) => ({
+      ...tool,
+      target: excluded(tool.target) ? undefined : tool.target,
+      error: excluded(tool.error) ? undefined : tool.error,
+    })),
+  };
   const ts = now.toISOString();
   const signals = computeSignals(seg);
   let usage = emptyUsage();
@@ -146,10 +146,12 @@ export const analyzeSegment = async (args: {
       .filter(Boolean)
       .join("; ") || undefined;
 
+  const measured = redact(signalsText(signals)).text;
+
   // 2. Curate: notes → ops against the relevant existing entries.
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
     maxTokens: 2500,
   });
   const curateUsage = toUsage(c.usage);
@@ -158,6 +160,7 @@ export const analyzeSegment = async (args: {
   if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
   if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
   else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+  const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
 
   // 3. Validate, apply, render.
   return withLock(io, async () => {
@@ -170,13 +173,13 @@ export const analyzeSegment = async (args: {
       entries: state.entries,
       io,
       config,
-      docs: await readDocs(io, config.privacy.excludePaths),
+      docs,
       now: ts,
       src,
       skipped: await loadSkipped(io),
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => (JSON.parse(l) as { text: string }).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
+      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));

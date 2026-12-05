@@ -569,9 +569,12 @@ var init_node_io = __esm({
       async exists(p) {
         return existsSync(join(root, p));
       },
-      async list(dir) {
+      async list(dir, kind) {
         try {
-          return await readdir(join(root, dir));
+          const path = join(root, dir);
+          if (!kind) return await readdir(path);
+          const entries = await readdir(path, { withFileTypes: true });
+          return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
         } catch {
           return [];
         }
@@ -676,10 +679,19 @@ var init_capture = __esm({
   "src/core/capture.ts"() {
     "use strict";
     init_privacy();
-    mentionsExcluded = (line, excluded, root) => line.split(/[\s\x60"'<>()[\]{},;=]+/).some((word) => {
-      const path = word.replace(root + "/", "").replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-      return path && isExcluded(path, excluded);
-    });
+    init_io();
+    mentionsExcluded = (line, excluded, root) => {
+      const excludedPath = (value) => {
+        const path = (root ? relPath(root, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+        return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+      };
+      if (!excluded.length || !line) return false;
+      if (excludedPath(line.trim())) return true;
+      for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+        if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+      }
+      return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
+    };
     safeText = (value, excluded, root, max = 6e3) => {
       if (typeof value !== "string") return "";
       const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
@@ -797,6 +809,47 @@ var init_memory_search = __esm({
         return { facts: [], note: `memory search failed: ${messageOf(err)}` };
       }
     };
+  }
+});
+
+// src/core/project-docs.ts
+async function readProjectDocs(io, excluded) {
+  const docs = /* @__PURE__ */ new Map();
+  const read = async (path) => {
+    const text = await io.read(path);
+    if (text) docs.set(path, text.slice(0, MAX_FILE_CHARS));
+  };
+  for (const path of ROOT_DOCS) {
+    if (!isExcluded(path, excluded)) await read(path);
+  }
+  const readme = docs.get("README.md") ?? "";
+  const links = [...new Set([...readme.matchAll(GUIDE_LINK)].map((match) => match[1]))].filter((path) => !isExcluded(path, excluded)).slice(0, MAX_LINKED_DOCS);
+  if (!links.length || !(await io.list("", "dir")).includes("docs")) return [...docs.values()];
+  const subdirectories = new Set(await io.list("docs", "dir"));
+  const checked = /* @__PURE__ */ new Map();
+  for (const path of links) {
+    const name = path.split("/").at(-1);
+    const directory = path.slice(0, -(name.length + 1));
+    if (directory !== "docs" && !subdirectories.has(directory.slice("docs/".length))) continue;
+    let files = checked.get(directory);
+    if (!files) {
+      files = new Set(await io.list(directory, "file"));
+      checked.set(directory, files);
+    }
+    if (files.has(name)) await read(path);
+  }
+  return [...docs.values()];
+}
+var ROOT_DOCS, MAX_FILE_CHARS, MAX_LINKED_DOCS, GUIDE_LINK;
+var init_project_docs = __esm({
+  "src/core/project-docs.ts"() {
+    "use strict";
+    init_io();
+    init_privacy();
+    ROOT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+    MAX_FILE_CHARS = 5e4;
+    MAX_LINKED_DOCS = 24;
+    GUIDE_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
   }
 });
 
@@ -1301,26 +1354,28 @@ var init_review = __esm({
 });
 
 // src/analyzer/digest.ts
-var toolLine, touchesExcluded, digestFromMessages, digestFromSegment, sliceTask;
+var shorten, toolLine, touchesExcluded, digestFromMessages, digestFromSegment, sliceTask;
 var init_digest = __esm({
   "src/analyzer/digest.ts"() {
     "use strict";
     init_capture();
+    init_privacy();
     init_text();
+    shorten = (text, limit) => truncate(redact(text).text, limit);
     toolLine = (t) => {
       const i = t.input;
       const target2 = String(i.file_path ?? i.command ?? i.pattern ?? i.path ?? i.description ?? "");
-      const err = t.isError ? ` \u2717 ${truncate((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
-      return `  \xB7 ${t.tool}(${truncate(target2.replace(/\s+/g, " "), 160)})${err}`;
+      const err = t.isError ? ` \u2717 ${shorten((t.text ?? "").replace(/\s+/g, " "), 200)}` : "";
+      return `  \xB7 ${t.tool}(${shorten(target2.replace(/\s+/g, " "), 160)})${err}`;
     };
-    touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
+    touchesExcluded = (input, excluded, root) => [input.file_path, input.notebook_path, input.command, input.pattern, input.path, input.description].filter((v) => typeof v === "string").some((v) => mentionsExcluded(v, excluded, root));
     digestFromMessages = (messages, maxChars = 4e4, privacy = { excluded: [], root: "" }) => {
       const out = [];
       for (const m of messages) {
-        if (m.role === "user" && m.text.trim()) out.push(`USER: ${truncate(m.text.trim(), 1500)}`);
+        if (m.role === "user" && m.text.trim()) out.push(`USER: ${shorten(m.text.trim(), 1500)}`);
         if (m.role === "assistant") {
-          if (m.text.trim()) out.push(`AGENT: ${truncate(m.text.trim(), 800)}`);
-          for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root)) out.push(toolLine(t));
+          if (m.text.trim()) out.push(`AGENT: ${shorten(m.text.trim(), 800)}`);
+          for (const t of m.toolUses ?? []) if (!touchesExcluded(t.input, privacy.excluded, privacy.root) && !(t.isError && mentionsExcluded(t.text ?? "", privacy.excluded, privacy.root))) out.push(toolLine(t));
         }
       }
       let text = out.join("\n");
@@ -1332,11 +1387,11 @@ ${text.slice(-maxChars * 0.6)}`;
     digestFromSegment = (seg) => {
       const out = [];
       seg.prompts.forEach((p, i) => {
-        out.push(`USER: ${truncate(p.trim(), 1500)}`);
+        out.push(`USER: ${shorten(p.trim(), 1500)}`);
         const a = seg.answers[i];
-        if (a) out.push(`AGENT: ${truncate(a.trim(), 1200)}`);
+        if (a) out.push(`AGENT: ${shorten(a.trim(), 1200)}`);
       });
-      for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${truncate(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
+      for (const t of seg.tools) out.push(`  \xB7 ${t.tool}(${shorten(t.target ?? "", 160)})${t.ok ? "" : ` \u2717 ${t.error ?? ""}`}`);
       return out.join("\n");
     };
     sliceTask = (messages, firstPrompt, fallback = 200) => {
@@ -1593,15 +1648,17 @@ var init_signals = __esm({
 });
 
 // src/analyzer/pipeline.ts
-var DOCS, TOP_K, toUsage, CANDIDATES, readLines, writeProposal, pickCandidates, alreadyAnalysed, readDocs, analyzeSegment;
+var TOP_K, toUsage, CANDIDATES, readLines, writeProposal, pickCandidates, alreadyAnalysed, analyzeSegment;
 var init_pipeline = __esm({
   "src/analyzer/pipeline.ts"() {
     "use strict";
+    init_capture();
     init_io();
     init_ledger();
     init_lock();
     init_memory_search();
     init_privacy();
+    init_project_docs();
     init_render();
     init_metrics();
     init_usage();
@@ -1614,7 +1671,6 @@ var init_pipeline = __esm({
     init_prompts();
     init_report();
     init_signals();
-    DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md", "CLAUDE.local.md"];
     TOP_K = 15;
     toUsage = (u) => addUsage(emptyUsage(), u ?? {});
     CANDIDATES = ".archivist/.local/procedure-candidates.jsonl";
@@ -1633,17 +1689,17 @@ var init_pipeline = __esm({
       return out;
     };
     alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
-    readDocs = async (io, excluded) => {
-      const out = [];
-      for (const p of DOCS) {
-        if (isExcluded(p, excluded)) continue;
-        const t = await io.read(p);
-        if (t) out.push(t.slice(0, 5e4));
-      }
-      return out;
-    };
     analyzeSegment = async (args) => {
-      const { io, llm, config, segment: seg, now: now2 } = args;
+      const { io, llm, config, segment, now: now2 } = args;
+      const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
+      const seg = {
+        ...segment,
+        tools: segment.tools.map((tool) => ({
+          ...tool,
+          target: excluded(tool.target) ? void 0 : tool.target,
+          error: excluded(tool.error) ? void 0 : tool.error
+        }))
+      };
       const ts = now2.toISOString();
       const signals = computeSignals(seg);
       let usage = emptyUsage();
@@ -1700,9 +1756,10 @@ ${notes.slice(-24e3)}`;
         expired.length ? `${expired.length} unreviewed proposals expired` : "",
         remembered.note ?? ""
       ].filter(Boolean).join("; ") || void 0;
+      const measured = redact(signalsText(signals)).text;
       const c = await llm.complete({
         system: CURATE_SYSTEM,
-        prompt: curatePrompt({ notes, notesKind, signals: signalsText(signals), candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+        prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
         maxTokens: 2500
       });
       const curateUsage = toUsage(c.usage);
@@ -1711,6 +1768,7 @@ ${notes.slice(-24e3)}`;
       if (args.reviewOnly && (!c.ok || !reply)) throw new Error(c.ok ? "Invalid curator reply" : c.reason);
       if (!c.ok) error = [error, `curate: ${c.reason}`].filter(Boolean).join("; ");
       else if (!reply) error = [error, "curate: reply was not JSON"].filter(Boolean).join("; ");
+      const docs = reply?.ops.some((op) => op.op === "add") ? await readProjectDocs(io, config.privacy.excludePaths) : [];
       return withLock(io, async () => {
         if (args.shouldCommit && !await args.shouldCommit()) return { kind: "skipped", reason: "task changed", usage };
         const state2 = await loadState(io);
@@ -1721,13 +1779,13 @@ ${notes.slice(-24e3)}`;
           entries: state2.entries,
           io,
           config,
-          docs: await readDocs(io, config.privacy.excludePaths),
+          docs,
           now: ts,
           src,
           skipped: await loadSkipped(io),
           procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => JSON.parse(l).text),
           pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-          groundedIn: remembered.facts.length ? [notes, signalsText(signals), ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
+          groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : void 0
         });
         if (args.reviewOnly) {
           v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -2710,7 +2768,7 @@ refresh();
 // src/cli/main.ts
 var main_exports = {};
 import { execFileSync } from "node:child_process";
-var HELP, MIN_CLAUDE, now, readDocs2, printOutcomes, printRender, init, status, report, options, add, change, review, baseline, gc, claudeVersion, doctor, main;
+var HELP, MIN_CLAUDE, now, printOutcomes, printRender, init, status, report, options, add, change, review, baseline, gc, claudeVersion, doctor, main;
 var init_main = __esm({
   async "src/cli/main.ts"() {
     "use strict";
@@ -2727,6 +2785,7 @@ var init_main = __esm({
     init_transcript();
     init_maintenance();
     init_memory();
+    init_project_docs();
     init_metrics();
     init_node_io();
     init_scan();
@@ -2762,14 +2821,6 @@ Usage: archivist <command> [--root <dir>]
 `;
     MIN_CLAUDE = [2, 1, 290];
     now = () => (/* @__PURE__ */ new Date()).toISOString();
-    readDocs2 = async (io) => {
-      const out = [];
-      for (const p of ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "README.md"]) {
-        const t = await io.read(p);
-        if (t) out.push(t);
-      }
-      return out;
-    };
     printOutcomes = (outcomes) => {
       for (const o of outcomes) {
         const what = o.op.op === "add" ? o.op.title : o.title ?? ("id" in o.op ? o.op.id : "");
@@ -2785,7 +2836,7 @@ Usage: archivist <command> [--root <dir>]
       if (!await io.exists(PATHS.gitignore)) await io.write(PATHS.gitignore, ".local/\n");
       const config = await loadConfig(io);
       const state = await loadState(io);
-      const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readDocs2(io), now: now(), source: "init" });
+      const v = await validateOps({ ops: await scanCommands(io, config.language), entries: state.entries, io, config, docs: await readProjectDocs(io, config.privacy.excludePaths), now: now(), source: "init" });
       await appendLedger(io, v.records);
       console.log(`Archivist set up in ${io.root}`);
       printOutcomes([...v.applied, ...v.rejected]);

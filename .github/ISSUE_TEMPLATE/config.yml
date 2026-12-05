@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Документация
+    url: https://github.com/BeeTrain/archivist/blob/main/docs/ru/README.md
+    about: Установка, настройка и устройство Archivist
+  - name: Documentation
+    url: https://github.com/BeeTrain/archivist/blob/main/docs/en/README.md
+    about: Installing, configuring and understanding Archivist
+  - name: 文档
+    url: https://github.com/BeeTrain/archivist/blob/main/docs/zh-CN/README.md
+    about: Archivist 的安装、配置与工作原理

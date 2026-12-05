@@ -144,7 +144,7 @@ describe("Antigravity workspace registry", () => {
     const root = join(dir, "proj");
     await mkdir(root, { recursive: true });
     const now = new Date().toISOString();
-    await writeFile(join(dir, "state.json"), JSON.stringify({ v: 1, projects: [], conversations: { "old-raw-conv": { root, updatedAt: now } } }));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ v: 1, projects: [], conversations: { ["a".repeat(32)]: { root, updatedAt: now } } }));
     expect((await readRegistry()).conversations).toEqual({});
   });
 });
@@ -185,12 +185,24 @@ describe("excludePaths in the Claude Code digest", () => {
     const seg = segment([
       { tool: "Edit", target: "src/export.ts", ok: true },
       { tool: "Bash", target: "npm test", ok: false, error: "x" },
+      { tool: "Bash", target: 'cat "private notes/protected.md"', ok: false, error: "failed" },
+      { tool: "Bash", target: "npm check", ok: false, error: "read /proj/.env.local" },
     ]);
-    await analyzeSegment({ io, llm, config: config(), segment: seg, messages, now: new Date() });
+    const cfg = config();
+    cfg.privacy = { ...cfg.privacy, excludePaths: [...cfg.privacy.excludePaths, "private notes/**"] };
+    await analyzeSegment({ io, llm, config: cfg, segment: seg, messages, now: new Date() });
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain("src/export.ts");
     expect(prompts[0]).not.toContain(".env");
     expect(prompts[0]).not.toContain("secrets/db.yml");
+    expect(prompts[0]).not.toContain("protected.md");
+  });
+
+  it("masks a secret before the tool error is shortened", () => {
+    const messages = [{ role: "assistant" as const, text: "", toolUses: [
+      { tool: "Bash", input: { command: "npm test" }, isError: true, text: "x".repeat(187) + " " + fakeSecret() },
+    ] }];
+    expect(digestFromMessages(messages)).not.toContain("sk-ant-");
   });
 });
 
