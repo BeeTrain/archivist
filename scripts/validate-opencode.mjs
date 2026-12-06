@@ -11,7 +11,7 @@ if (manifest.name !== "archivist-opencode" || manifest.version !== project.versi
 if (manifest.exports["."] !== "./index.js" || manifest.bin.archivist !== "./bin/archivist") throw new Error("Invalid OpenCode exports");
 if (manifest.exports["./gui-experimental"] !== "./ui/gui-experimental.cjs") throw new Error("Missing OpenCode GUI export");
 for (const name of ["index.js", "bin/archivist", "README.md"]) await access(resolve(root, name));
-for (const name of ["recall", "remember", "decide", "triage"]) {
+for (const name of ["recall", "remember", "decide", "triage", "memory"]) {
   const text = await readFile(resolve(root, "skills", name, "SKILL.md"), "utf8");
   if (!text.startsWith(`---\nname: archivist-${name}\n`) || !text.includes("description:")) throw new Error(`Invalid OpenCode skill: ${name}`);
 }

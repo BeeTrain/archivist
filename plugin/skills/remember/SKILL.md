@@ -26,3 +26,5 @@ Record only facts about this project that will still hold in later sessions. The
 ```
 
 6. Tell the user in one line what was recorded and where it will show up (`.claude/rules/archivist/`). If the tool answered that it reinforced an existing entry, say that instead.
+
+7. Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `archivist:memory` skill before you finish.

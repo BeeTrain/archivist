@@ -15,3 +15,5 @@ node "<plugin-root>/bin/archivist" add \
 ```
 
 Only record facts that outlive the current task and apply to this repository (never personal dotfiles, secrets, or one-off ticket notes).
+
+Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `archivist-memory` skill before you finish.

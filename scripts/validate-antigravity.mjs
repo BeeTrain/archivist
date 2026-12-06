@@ -59,6 +59,7 @@ for (const name of [
   "archivist-remember",
   "archivist-decide",
   "archivist-triage",
+  "archivist-memory",
   "archivist-collection",
 ]) {
   const skill = await readFile(resolve(root, "skills", name, "SKILL.md"), "utf8");

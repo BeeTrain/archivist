@@ -238,6 +238,7 @@ describe("OpenCode 2.2.5", () => {
     const close = await setupPlugin(fake, resolve("plugin-opencode"));
     try {
       expect(registered.skills?.map((skill) => skill.name)).toContain("archivist-triage");
+      expect(registered.skills?.map((skill) => skill.name)).toContain("archivist-memory");
       expect(subscribed).toContain("session.execution.succeeded");
       const event = { sessionID: "session", system: [], model };
       await hooks.get("session:context")!(event);

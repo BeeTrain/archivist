@@ -28,4 +28,6 @@ Record only facts about this project that will still hold in later sessions. The
 
 6. Tell the user in one line what was recorded and where it will show up (`.archivist/codex/rules/`). If the tool answered that it reinforced an existing entry, say that instead.
 
+7. Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `memory` skill before you finish.
+
 Resolve the installed plugin root from this skill’s location (two directories above its folder). Use that absolute path if PLUGIN_ROOT is not present in the shell. Do not guess the cache path.

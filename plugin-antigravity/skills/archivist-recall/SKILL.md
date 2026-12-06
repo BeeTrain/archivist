@@ -10,3 +10,5 @@ node "<plugin-root>/bin/archivist" recall <keywords>
 ```
 
 Use the matching entries to guide your work. If an entry turns out to be outdated or wrong, tell the user and offer to update or deprecate it with `edit` / `deprecate`.
+
+After the journal, search the memory connected to you, if there is one, for the same words, and say which source each finding came from.
