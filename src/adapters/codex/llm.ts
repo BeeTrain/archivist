@@ -17,9 +17,13 @@ export const codexArgs = (directory: string, config: Config["codex"]): string[] 
 export const parseExecReply = (output: string): LlmReply => {
   let text = "";
   let usage: { input?: number; output?: number; cacheRead?: number } = {};
+  let started = false;
   let completed = false;
   for (const line of output.split("\n").filter(Boolean)) {
     const event = JSON.parse(line);
+    if (event.type === "turn.started") started = true;
+    if (!started && !completed && event.type === "item.completed" && event.item?.type === "error" &&
+        typeof event.item.message === "string" && /^Codex is ignoring \d+ unrecognized configuration settings?\./.test(event.item.message)) continue;
     if (event.type === "item.completed" && event.item?.type === "agent_message") text = event.item.text;
     if (event.type === "item.completed" && !["agent_message", "reasoning"].includes(event.item?.type)) throw new Error("Unexpected tool activity in analyzer");
     if (event.type === "turn.failed" || event.type === "error") throw new Error("Codex analysis failed");

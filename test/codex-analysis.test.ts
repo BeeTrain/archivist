@@ -139,7 +139,25 @@ describe("Codex background analysis", () => {
     ].map((e) => JSON.stringify(e)).join("\n");
     expect(parseExecReply(output)).toMatchObject({ ok: true, usage: { input: 100, cacheRead: 20, output: 5 } });
     expect(() => parseExecReply('{"type":"item.completed","item":{"type":"command_execution"}}')).toThrow("Unexpected tool");
+    expect(() => parseExecReply('{"type":"item.completed","item":{"type":"error","message":"Other failure"}}')).toThrow();
+    expect(() => parseExecReply('{"type":"error","message":"Model failed"}')).toThrow("Codex analysis failed");
     expect(() => parseExecReply('{"type":"turn.failed"}')).toThrow();
     expect(() => parseExecReply("{}")).toThrow("Incomplete");
+  });
+
+  it("accepts a completed analysis after Codex warns about unrecognized configuration", () => {
+    const warning = { type: "item.completed", item: { type: "error", message: "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user: an unsupported setting is ignored." } };
+    const output = [
+      { type: "thread.started" },
+      warning,
+      warning,
+      { type: "turn.started" },
+      { type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ result: '{"summary":"nothing","ops":[]}' }) } },
+      { type: "turn.completed" },
+    ];
+    const jsonl = (events: unknown[]) => events.map((event) => JSON.stringify(event)).join("\n");
+    expect(parseExecReply(jsonl(output))).toMatchObject({ ok: true });
+    expect(() => parseExecReply(jsonl(output.slice(0, -1)))).toThrow("Incomplete");
+    expect(() => parseExecReply(jsonl([...output.slice(0, -1), warning, output.at(-1)]))).toThrow();
   });
 });

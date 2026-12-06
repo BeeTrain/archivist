@@ -2395,7 +2395,7 @@ var uiRegisterProject = async (rootInput, conversationId) => {
 // src/adapters/antigravity/mcp.ts
 var PANEL_RESOURCE_URI = "ui://archivist/panel.html";
 var PANEL_MIME_TYPE = "text/html;profile=mcp-app";
-var MCP_SERVER_VERSION = "1.9.4";
+var MCP_SERVER_VERSION = "1.9.5";
 var APP_ONLY_META = { ui: { visibility: ["app"] } };
 var MCP_TOOLS = [
   {

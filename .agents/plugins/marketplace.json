@@ -10,7 +10,7 @@
         "source": "git-subdir",
         "url": "https://github.com/BeeTrain/archivist.git",
         "path": "./plugin-codex",
-        "ref": "v1.9.4"
+        "ref": "v1.9.5"
       },
       "policy": {
         "installation": "AVAILABLE",
