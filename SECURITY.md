@@ -17,7 +17,7 @@
 - Утечка секретов в журнал, правила, ADR, skills, в модель или во внешнюю память; утечка текста промптов в журнал, правила, ADR или skills.
 - Чтение или запись файлов за пределами проекта и каталогов, которые описаны в документации.
 - Выполнение команд или кода через hooks, CLI или панели без действия пользователя.
-- Отправка проекта в облако mem0 без согласия, то есть без включения проекта в список облачной памяти.
+- Выдача агенту текста записей для переноса в память без согласия пользователя, то есть пока согласие не «да».
 
 Archivist маскирует секреты по шаблонам. Это защита от случайности, а не гарантия: короткий секрет без характерного слова может пройти. Сообщайте об утечке приватно при любом формате секрета. В примере используйте вымышленное значение.
 
@@ -36,7 +36,7 @@ Do not publish details in a public issue. Send a private report through GitHub: 
 - Secrets leaking into the ledger, rules, ADRs, skills, the model or external memory; prompt text leaking into the ledger, rules, ADRs or skills.
 - Reading or writing files outside the project and the directories described in the documentation.
 - Running commands or code through hooks, the CLI or panels without user action.
-- Sending a project to the mem0 cloud without consent, that is, without adding the project to the cloud memory list.
+- Handing entry text to the agent for carrying to memory without the user's consent, that is, while the consent is not yes.
 
 Archivist masks secrets by pattern. This guards against accidents and is not a guarantee: a short secret without a telltale word can slip through. Report secret leaks privately, regardless of the secret's format. Use a placeholder value in examples.
 
@@ -55,6 +55,6 @@ Archivist masks secrets by pattern. This guards against accidents and is not a g
 - 敏感信息泄露到账本、规则、ADR、skills、模型或外部记忆中；提示词文本泄露到账本、规则、ADR 或 skills 中。
 - 读写项目以及文档所述目录之外的文件。
 - 未经用户操作，通过 hooks、CLI 或面板执行命令或代码。
-- 未经同意（即项目未加入云端记忆列表）就把项目发送到 mem0 云端。
+- 未经用户同意（即同意状态不是“是”）就把条目文本交给智能体写入记忆。
 
 Archivist 按模式遮盖敏感信息。这只能防止意外，并非保证：不带特征词的较短敏感信息可能漏过。敏感信息泄露应通过私密渠道报告，无论其格式如何。示例中请使用虚构值。

@@ -2,7 +2,7 @@
 
 [English](../en/claude-code.md) · [Русский](../ru/claude-code.md) · **简体中文**
 
-在 Claude Code 中，Archivist 以 mod 的形式运行：采集任务上下文，自行启动分析，并直接在会话中显示结果。这是插件功能最完整的版本：只有在这里，高置信度条目才能免审核直接应用，任务才会与 baseline 对比，知识才会发送到外部记忆。
+在 Claude Code 中，Archivist 以 mod 的形式运行：采集任务上下文，自行启动分析，并直接在会话中显示结果。这是插件功能最完整的版本：只有在这里，高置信度条目才能免审核直接应用，任务才会与 baseline 对比。
 
 ## 环境要求
 
@@ -43,6 +43,7 @@ claude plugin update archivist@archivist
   - `.claude/rules/archivist/<area>.md`：针对特定代码区域的事实和决策，frontmatter 中带有 `paths:`。只有当智能体处理相应文件时，Claude Code 才会加载这样的文件。
   - 流程会变成 `.claude/skills/archivist-*/SKILL.md` 中的 skills。
 - 生成的 `core.md` 会提示智能体在探索项目之前，先用 `archivist recall <words>` 命令查找知识。
+- 如果你已同意把知识保存到智能体的记忆中，并且有条目等待转存，mod 会在会话启动的上下文中加一行 `Archivist memory: …`，状态栏显示 `· N for memory`。详细信息见[外部记忆](memory.md)页面。
 
 ## 命令与技能
 
@@ -57,11 +58,11 @@ claude plugin update archivist@archivist
 | `/archivist skip <n\|id\|1,3\|all>` | 拒绝；相近的新增不会再被提出 |
 | `/archivist health` | 一份关于本项目运行情况的汇总：知识库、一周内的分析、故障、消耗、未使用的条目、`lint` 的发现，以及需要做什么 |
 | `/archivist stats` | 最近任务相对 baseline 的指标，以及每个条目的效果 |
-| `/archivist recall <words>` | 按主题查找条目：比在代码中搜索更省；也会搜索外部记忆 |
+| `/archivist recall <words>` | 按主题查找条目：比在代码中搜索更省；只搜索账本 |
 | `/archivist edit <id> [--title "…"] [--content "…"] [--why "…"] [--paths "…"]` | 修改已记录的内容；传入空的 `--paths ""` 会解除路径绑定 |
 | `/archivist deprecate <id> --reason "…"` | 弃用条目；它连同原因保留在账本中 |
 | `/archivist log` | 后台分析诊断：mod 日志的最后几行 |
-| `/archivist memory [status\|sync\|clear\|on\|off]` | 外部记忆，见[外部记忆](memory.md) |
+| `/archivist memory` | 转存到智能体的记忆：同意、记忆中有多少条目、多少在等待、多少已推迟，见[外部记忆](memory.md) |
 
 参数规则：
 - `apply` 和 `skip` 接受 `review` 中的编号、提议 id，以及用逗号或空格分隔的列表。`all` 只能作为唯一的参数使用。
@@ -75,6 +76,7 @@ claude plugin update archivist@archivist
 | `/archivist:triage` | 智能体自行对照代码检查技术性提议并加以处理，只就决策和删除询问你 |
 | `/archivist:remember [what]` | 手动记录命令或陷阱 |
 | `/archivist:decide [what]` | 以 ADR 形式记录决策：附带原因和被否决的方案 |
+| `/archivist:memory [retry\|clear]` | 把条目转存到连接在智能体上的记忆中：保存新增和修改的条目，移除已弃用的；`clear` 移除所有已保存的内容 |
 
 CLI 命令（`archivist init`、`lint`、`gc`、`doctor` 等）见[通用 CLI](cli.md)。
 
@@ -86,7 +88,7 @@ CLI 命令（`archivist init`、`lint`、`gc`、`doctor` 等）见[通用 CLI](c
 - 下一条回复下方的一行信息；
 - 通过 `/archivist` 查看的完整报告。
 
-报告列出已记录和已提议的内容、每个步骤的消耗；如果用到了外部记忆，还会列出展示给 curate 模型的事实。
+报告列出已记录和已提议的内容，以及每个步骤的消耗。
 
 模式由配置项 `report.mode` 设定：
 - `quiet`（默认）：状态栏、toast 和回复下方的一行信息；
@@ -136,17 +138,17 @@ Claude Code 会度量：
 | `report.mode` | `"quiet"` | `quiet`：状态栏、toast、回复下方的一行信息；`rewake`：把报告作为新的一轮发给会话 |
 | `report.toastMs` | `15000` | toast 显示多久 |
 
-外部记忆的设置（`memory.*` 配置项和 `/config` 中的个人字段）见[外部记忆](memory.md)页面。
+配置项 `memory.enabled` 和 `memory.project` 见[外部记忆](memory.md#项目设置)页面。
 
 ## 外部记忆
 
-只有在 Claude Code 中，Archivist 才会把条目同时写入外部长期记忆（OpenViking 或 mem0），并在 curate 之前从中查找其他智能体已经知道的内容。记忆系统由每个人在 `/config` 中自行选择，只有明确加入的项目才会发送到 mem0 云端。详细信息见[外部记忆](memory.md)页面。
+Archivist 自己不会连接记忆。条目由智能体用连接到 Claude Code 会话的记忆来保存：MCP 服务器或记忆插件。这由技能 `/archivist:memory` 完成：它是 `triage`、`remember` 和 `decide` 的最后一步，并在第一次保存之前问一次你是否同意。后台分析应用的条目会在下一次使用 Archivist 之后，或下一个会话开始时进入记忆。详细信息见[外部记忆](memory.md)页面。
 
 ## 存储的内容与发送给模型的内容
 
 - 会话数据保留在 `.archivist/.local/` 中：任务报告（含提示词摘录、会话 id 和 token 消耗）、指标以及条目的使用历史。这个目录不会进入 git。在分析之前，任务的过程日志保存在项目之外的插件存储中。
 - 数据只通过会话的授权传给模型。reflect 收到的是基于会话上下文的问题（或摘要），curate 收到的是笔记和最相关的现有条目。
-- 发送到外部记忆的是清理后的条目和搜索查询，详见[外部记忆](memory.md#发送到记忆的内容)页面。
+- 条目由智能体转存到外部记忆，而且只在你同意之后。详见[外部记忆](memory.md#发送到记忆的内容)页面。
 
 所有平台的整体情况见[隐私与成本](privacy.md)页面。
 
@@ -169,7 +171,7 @@ archivist uninstall
 /plugin uninstall archivist@archivist
 ```
 
-`uninstall` 不会动外部记忆中的条目。如果也需要从那里移除，请在卸载插件之前执行 `/archivist memory clear`。完整的移除步骤见[从项目中移除](cli.md#从项目中移除)。
+`uninstall` 不会动外部记忆中的条目。如果也需要从那里移除，请在卸载插件之前调用 `/archivist:memory clear`。完整的移除步骤见[从项目中移除](cli.md#从项目中移除)。
 
 ---
 

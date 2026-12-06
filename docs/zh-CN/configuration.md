@@ -9,7 +9,7 @@
 - `archivist init` 会创建带有默认值的 `.archivist/config.json`。如果文件不存在，同样使用这些默认值。
 - 文件中只需保留修改过的配置项。它会叠加在默认值之上：嵌套对象会合并，列表则整体替换。
 - 如果 JSON 无法解析，Archivist 会静默地使用默认值运行。`archivist doctor` 会报告这类错误。
-- 这个文件可以提交：设置由团队共享。Claude Code 的个人设置（外部记忆的选择及其密钥）在 `/config` 中配置，不会进入 git，见[外部记忆](memory.md)。
+- 这个文件可以提交：设置由团队共享。转存到智能体的记忆的同意不在其中：它保存在 `.archivist/.local/` 中，不会进入 git，见[外部记忆](memory.md#同意)。
 
 ## 通用配置项
 
@@ -33,7 +33,7 @@
 ### 规则文件
 
 `rules.files: false` 会关闭 `core.md`、特定代码区域规则文件和流程 skills 的生成。已生成的文件会在下次渲染时删除，`INDEX.md` 和 ADR 则保留。这对智能体的影响：
-- 在 Claude Code 中，知识只能通过 recall 和外部记忆送达智能体。
+- 在 Claude Code 中，知识只能通过 recall 和智能体的记忆送达智能体，前提是你同意转存。
 - Codex、OpenCode 和 Antigravity 仍然会把 core 注入会话，OpenCode 还会注入为任务文件挑选的规则：注入不受此配置项影响。
 - 所有平台上以 skills 形式存在的流程都会消失。
 
@@ -77,7 +77,7 @@
 | 平台 | 配置项 | 详见 |
 |---|---|---|
 | Claude Code | `analyzer.reflect`, `analyzer.forkMaxContextTokens`, `analyzer.curateModel`, `analyzer.maxRateLimitPercent`, `analyzer.useCredits`, `apply.*`, `review.promoteOnRepeat`, `report.*` | [Claude Code：设置](claude-code.md#设置) |
-| Claude Code，外部记忆 | `memory.enabled`、`memory.project` 以及 `/config` 中的个人字段 | [外部记忆](memory.md#命令与项目设置) |
+| 所有平台，外部记忆 | `memory.enabled`、`memory.project` | [外部记忆](memory.md#项目设置) |
 | Codex | `codex.*` | [Codex：设置](codex.md#设置) |
 | OpenCode | `opencode.*` | [OpenCode：设置](opencode.md#设置) |
 | Antigravity | `antigravity.*` | [Antigravity：设置](antigravity.md#设置) |

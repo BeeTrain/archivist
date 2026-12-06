@@ -114,7 +114,7 @@ eval 不覆盖 mod 的后台分析：用例在 `claude -p` 中运行，而分析
 ## 仓库结构
 
 ```
-src/core/                 数据模型、账本、校验、渲染：所有平台共用的 TS
+src/core/                 数据模型、账本、校验、渲染、智能体的记忆的记账：所有平台共用的 TS
 src/analyzer/             信号、摘要、提示词、模型响应解析、流水线、报告
 src/adapters/claude/mod/register.ts
                           Claude Code 的 mod：事件 → 过程日志 → 分析 → 报告
@@ -178,6 +178,9 @@ spikes/                   阶段 0 的研究代码
 | доказательство | evidence | 证据 |
 | устаревшая (stale) | stale | 失效 |
 | внешняя память | external memory | 外部记忆 |
+| согласие | consent | 同意 |
+| метка | mark | 标记 |
+| порция | batch | 批次 |
 | база знаний | knowledge base | 知识库 |
 | панель | panel | 面板 |
 | сбор событий | event collection | 事件采集 |

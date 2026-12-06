@@ -94,7 +94,7 @@ The full survey is in [PLAN.md](PLAN.md#13-эмпирика-что-реальн�
 | Review | high-confidence entries are applied immediately | everything goes to review | everything goes to review | everything goes to review |
 | Interface | status line, toast, `/archivist` report | panel next to the chat | 📚 indicator and panel in Desktop | MCP App panel |
 
-Every platform needs Node.js ≥ 20. Only Claude Code supports external memory (OpenViking, mem0).
+Every platform needs Node.js ≥ 20. The agent carries entries to external memory, whichever memory is connected to it: this works on all four platforms.
 
 ## Installation
 
@@ -187,7 +187,7 @@ Each in full, with its reasons: `.archivist/decisions/ADR-NNNN-*.md`.
 | [Claude Code](docs/en/claude-code.md) · [Codex](docs/en/codex.md) · [OpenCode](docs/en/opencode.md) · [Antigravity](docs/en/antigravity.md) | installation, commands, interface and settings of each platform |
 | [Shared CLI](docs/en/cli.md) | `archivist` commands and where they work |
 | [Settings](docs/en/configuration.md) | `.archivist/config.json`, budgets and limits |
-| [External memory](docs/en/memory.md) | OpenViking and mem0 in Claude Code |
+| [External memory](docs/en/memory.md) | how the agent carries entries to the memory connected to it, consent and commands |
 | [Privacy and cost](docs/en/privacy.md) | what is stored on the machine, what goes to the model, what it costs |
 | [Development](docs/en/development.md) | building, tests, repository structure |
 
@@ -196,7 +196,7 @@ Each in full, with its reasons: `.archivist/decisions/ADR-NNNN-*.md`.
 <details>
 <summary><b>Do I need an API key, and how much does it cost?</b></summary>
 
-Analysis does not need a separate key: it runs under your agent's sign-in — the Claude Code session, Codex CLI, the model provider in OpenCode or `agy` CLI. Analysis uses your account's limits or is billed at the provider's rates. You need your own key only for mem0, if you choose it as external memory.
+Analysis does not need a separate key: it runs under your agent's sign-in — the Claude Code session, Codex CLI, the model provider in OpenCode or `agy` CLI. Analysis uses your account's limits or is billed at the provider's rates. Archivist does not connect to memory systems, so you do not need a key for them either.
 - Analysis skips trivial tasks.
 - Spending is capped by a daily budget.
 - In Codex and Antigravity, analysis is off by default.
@@ -207,7 +207,7 @@ Details are in [Privacy and cost](docs/en/privacy.md).
 <details>
 <summary><b>What leaves my machine?</b></summary>
 
-Only material for analysis goes to the model, and only through your agent. There is no telemetry. Entries go to external memory only in Claude Code: to OpenViking if its plugin is connected, or to mem0 if you chose it. Only projects you have explicitly enabled go to the mem0 cloud. See [Privacy and cost](docs/en/privacy.md).
+Only material for analysis goes to the model, and only through your agent. There is no telemetry. The agent carries entries to external memory, whichever memory is connected to it, and only after your consent. Archivist does not know where this memory stores data. See [Privacy and cost](docs/en/privacy.md).
 </details>
 
 <details>
@@ -243,7 +243,7 @@ CLAUDE.md and AGENTS.md are written by hand. Archivist complements them:
 - keeps the rules within budget;
 - deprecates what has gone out of date.
 
-Memory plugins store session history or facts extracted from it. Archivist stores only the project's commands, gotchas, decisions and procedures, and in Claude Code it can also send them to OpenViking or mem0.
+Memory plugins store session history or facts extracted from it. Archivist stores only the project's commands, gotchas, decisions and procedures, and with your consent the agent carries them to the memory connected to it too, for example OpenViking or mem0.
 </details>
 
 <details>
@@ -256,12 +256,13 @@ Memory plugins store session history or facts extracted from it. Archivist store
 
 The current version is on the badge above; the change history is in [CHANGELOG.md](CHANGELOG.md) (in Russian).
 
-- **Claude Code** has the fullest support: automatic application of high-confidence entries, task metrics and comparison with the baseline, external memory.
-- **Codex, OpenCode and Antigravity** send all analysis results to review. These platforms do not have baseline comparison or external memory yet.
+- **Claude Code** has the fullest support: automatic application of high-confidence entries, task metrics and comparison with the baseline.
+- **Codex, OpenCode and Antigravity** send all analysis results to review. These platforms do not have baseline comparison yet.
+- **Carry-over to the agent's memory** works on all four platforms, but the model does it: delivery and verbatim text are not guaranteed; see [External memory](docs/en/memory.md#what-archivist-does-not-guarantee).
 - The OpenCode GUI API is experimental; the build has been tested on OpenCode 2.2.5.
 - The panel interface is in Russian only for now.
 
-The plan is to pick up edits from external memory: when another agent changes an item, the edit will arrive for review as a proposal at session start. New memory systems come after that: Hindsight, supermemory, then basic-memory and MemPalace ([more](docs/en/memory.md#plans)). [PLAN.md](PLAN.md) (in Russian) also describes adapters for Gemini CLI and Cursor, a shared knowledge layer for several projects and an MCP server for `recall`.
+[PLAN.md](PLAN.md) (in Russian) describes adapters for Gemini CLI and Cursor, a shared knowledge layer for several projects and an MCP server for `recall`.
 
 ## Contributing
 

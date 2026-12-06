@@ -36,6 +36,7 @@ ln -s /absolute/path/to/archivist/plugin-antigravity ~/.gemini/config/plugins/ar
 
 - Hooks: `SessionStart` (таймаут 15 с), `PreInvocation` (10 с), `PostToolUse` (10 с) и `Stop` (15 с). Все они запускают `bin/run-hook.sh`.
 - Если в журнале есть записи, `SessionStart` пересобирает `.archivist/antigravity/rules/` и подставляет `core.md` в сессию через `injectSteps`.
+- Если вы разрешили сохранять знания в память агента и что-то ждёт переноса, `SessionStart` добавляет после `core.md` одну строку `Archivist memory: …`, см. [Внешняя память](memory.md).
 - Записи, привязанные к путям, доступны через навык `archivist-recall`: автоматической загрузки по glob нет.
 - `PreInvocation`, `PostToolUse` и `Stop` собирают очищенные метаданные в `.archivist/.local/antigravity/`. При включённом анализе туда же пишется дайджест задачи. При `Stop` из конца транскрипта берётся только краткий фрагмент последнего ответа агента.
 - Каждое событие hooks регистрирует проект в списке панели. Список хранится в `~/.gemini/antigravity/archivist-state.json`, путь можно сменить переменной `ARCHIVIST_ANTIGRAVITY_STATE`.
@@ -52,10 +53,11 @@ ln -s /absolute/path/to/archivist/plugin-antigravity ~/.gemini/config/plugins/ar
 |---|---|
 | `archivist-setup` | подготовка проекта, запись команд, `doctor` и регистрация проекта для панели |
 | `archivist-panel` | открывает живую панель в правой вспомогательной панели Antigravity |
-| `archivist-recall` | поиск знаний перед разведкой проекта |
+| `archivist-recall` | поиск знаний перед разведкой проекта; после журнала агент ищет те же слова в подключённой памяти |
 | `archivist-remember` | сохранить точную команду или неочевидную ловушку |
 | `archivist-decide` | записать согласованное решение как ADR |
 | `archivist-triage` | проверить и разобрать предложения; решения и удаления согласовать с пользователем |
+| `archivist-memory` | перенести записи в память, подключённую к агенту; `retry` берёт отложенное, `clear` убирает сохранённое |
 | `archivist-collection` | проверить доставку hooks и состояние фонового анализа |
 
 У пакета Antigravity есть свои команды. `collection`, `analysis` и `register` понимает только CLI этого пакета, а `plugin/bin/archivist --target antigravity` — нет. `panel` есть и в общем CLI, но CLI пакета заодно регистрирует проект:
@@ -142,7 +144,7 @@ node /absolute/path/to/archivist/plugin-antigravity/bin/archivist analysis statu
 
 Antigravity всегда анализирует дайджест и отправляет все изменения на ревью. Ключи `analyzer.reflect`, `analyzer.curateModel`, `apply.auto*` и `review.promoteOnRepeat` на анализ не влияют. `apply.auto*` действует здесь только на команды, которые записывает инициализация проекта. Пауза задаётся через `analyzer.idleSeconds`, дневной токенный бюджет — через `analyzer.maxTokensPerDay`. Как учитывается бюджет, описано на странице [Настройки](configuration.md#бюджет-анализа).
 
-Параметры внешней памяти, окон лимитов и отчётов Claude Code к Antigravity не применяются.
+Параметры окон лимитов и отчётов Claude Code к Antigravity не применяются. Ключи `memory.*` действуют на всех платформах, см. [Внешняя память](memory.md#настройки-проекта).
 
 ## Что хранится и что уходит в модель
 
@@ -155,7 +157,7 @@ Antigravity всегда анализирует дайджест и отправ
 
 - Только macOS и Linux. Часть встроенных путей поиска `node` и `agy` есть только на macOS. Если на Linux `agy` не находится, задайте путь к нему в `antigravity.cliPath`.
 - Записи, привязанные к путям, автоматически не загружаются: агент находит их через `archivist-recall`.
-- Сравнения с baseline сессий и синхронизации внешней памяти нет.
+- Сравнения с baseline сессий нет.
 
 ## Удаление
 

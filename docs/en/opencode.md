@@ -29,7 +29,7 @@ Add the package path to `plugins` in the `opencode.jsonc` of the project where y
 }
 ```
 
-Open the project in OpenCode and run `/archivist init`, then `/archivist analysis status`. The plugin adds the `archivist` tool and the `archivist-recall`, `archivist-remember`, `archivist-decide` and `archivist-triage` skills.
+Open the project in OpenCode and run `/archivist init`, then `/archivist analysis status`. The plugin adds the `archivist` tool and the `archivist-recall`, `archivist-remember`, `archivist-decide`, `archivist-triage` and `archivist-memory` skills.
 
 ### For all projects
 
@@ -64,6 +64,7 @@ The copy does not update itself: replace it when a new Archivist version comes o
 - Before every model request, core and a limited selection of rules for the files the task has already read or changed are injected.
 - The plugin collects sanitized requests, reply texts, tool targets, short errors and metrics. The contents of files read, patches and the model's reasoning are not collected.
 - Collection is limited to the main session of the current directory. Subagents and sessions of other projects are not mixed in.
+- If you allowed saving knowledge to the agent's memory and something is waiting to be carried, one line `Archivist memory: …` is added there too; see [External memory](memory.md).
 - Rules are written to `.archivist/opencode/rules/`, and procedures to `.opencode/skills/`. Claude Code and Codex files are not changed.
 
 ## Commands and skills
@@ -75,6 +76,7 @@ The `/archivist <subcommand>` command and the `archivist` tool with the same sub
 | `/archivist` / `/archivist status` | the number of entries and of proposals awaiting review |
 | `/archivist init` | prepare the project and record commands from manifests |
 | `/archivist recall <words>` | find knowledge on a topic |
+| `/archivist memory [status\|pending\|done\|skip\|allow\|deny\|none\|clear]` | the books on carrying entries to the agent's memory; see [External memory](memory.md#commands) |
 | `/archivist review [--json]` | show the review queue; `--json` returns stable ids for the agent to process |
 | `/archivist apply <n\|id\|1,3\|all>` / `/archivist skip <n\|id\|1,3\|all>` | accept or reject proposals |
 | `/archivist add …` / `/archivist edit <id> …` / `/archivist deprecate <id> --reason …` | record knowledge, fix it or deprecate it; arguments as in the [shared CLI](cli.md) |
@@ -88,19 +90,20 @@ The `/archivist <subcommand>` command and the `archivist` tool with the same sub
 How these commands work:
 - The result of `/archivist …` is added to the session queue without running the model, and the agent gets it the next time the session continues. If the agent needs the result right away, use the `archivist` tool.
 - `/archivist` works only in the main session of the project the plugin is installed in.
-- `panel`, `baseline`, `uninstall`, `memory` and `log`, as well as the `--root` and `--target` flags, are not available through `/archivist`:
+- `panel`, `baseline`, `uninstall` and `log`, as well as the `--root` and `--target` flags, are not available through `/archivist`:
   - the `panel` web panel and `uninstall` are run from the terminal with `node <plugin-root>/bin/archivist`, where `<plugin-root>` is the path to `plugin-opencode/`;
-  - `memory` and `log` have not been ported yet;
+  - `log` has not been ported yet;
   - `baseline` is not implemented for OpenCode.
 
 Ask the agent to invoke a skill by name:
 
 | Skill | What it does |
 |---|---|
-| `archivist-recall` | search for knowledge before exploring the project |
+| `archivist-recall` | search for knowledge before exploring the project; after the ledger, the agent searches for the same words in the connected memory |
 | `archivist-remember` | save an exact command or a non-obvious gotcha |
 | `archivist-decide` | record an agreed decision and its reasons as an ADR |
 | `archivist-triage` | check technical proposals against the code; get the user's approval for decisions and removals |
+| `archivist-memory` | carry entries to the memory connected to the agent; `retry` takes the deferred ones, `clear` removes what was saved |
 
 ## Interface
 
@@ -163,7 +166,7 @@ OpenCode analyzes the digest and sends all changes to review. The `analyzer.refl
 
 The 2.2.5 generation API returns only text, so token usage is estimated from the length of the request and the reply. The adapter does not get the exact token count or the monetary cost. How the budget is counted is described on the [Settings](configuration.md#analysis-budget) page.
 
-Claude Code's settings for external memory, rate-limit windows and reports do not apply to OpenCode.
+Claude Code's settings for rate-limit windows and reports do not apply to OpenCode. The `memory.*` keys work on all platforms; see [External memory](memory.md#project-settings).
 
 ## What is stored and what goes to the model
 
@@ -175,7 +178,7 @@ Claude Code's settings for external memory, rate-limit windows and reports do no
 
 - The OpenCode GUI API is experimental; testing targets version 2.2.5.
 - Token usage is an estimate based on text length; only the number of calls is strictly limited.
-- There are no `memory`, `log` or `baseline` commands; external memory is not synced, and there is no baseline comparison.
+- There are no `log` or `baseline` commands, and there is no baseline comparison.
 
 ## Uninstall
 

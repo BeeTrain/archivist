@@ -44,6 +44,7 @@ Archivist 的所有平台共用一个 CLI。它操作项目的知识库和所选
 | `archivist edit <id> [--title "…"] [--content "…"] [--why "…"] [--paths a,b]` | 修改条目；传入空的 `--paths ""` 会解除路径绑定 |
 | `archivist deprecate <id> --reason "…"` | 弃用条目；它连同原因保留在账本中 |
 | `archivist recall <words>` | 搜索账本（BM25）；智能体用它代替探索 |
+| `archivist memory [status\|pending\|done\|skip\|allow\|deny\|none\|clear]` | 记录条目转存到智能体的记忆的进度：什么在等待、什么已完成，以及人的同意，见[外部记忆](memory.md#命令) |
 | `archivist stats` | 任务指标和条目的使用情况：最多显示 15 个有使用历史的条目 |
 | `archivist health` | 一份汇总：知识库、分析、故障、消耗、未使用的条目、`lint` 的发现，以及需要做什么 |
 | `archivist lint` | 重复和矛盾、stale 条目、缺少原因的决策、被判定为误导多于帮助的条目、超出预算 |
@@ -60,7 +61,8 @@ Archivist 的所有平台共用一个 CLI。它操作项目的知识库和所选
 - `--evidence` 是条目所依据的项目文件。如果这些文件消失，条目就会变成 stale。
 - 正文和原因超过 `budgets.maxContentChars` 时会被截断并加上“…”。上限为 400 个字符，流程的正文为 1500 个字符。分析更新流程时会把正文截断到通用上限。标题超过 120 个字符会被截断。
 - `init` 对找到的命令使用与分析相同的 `apply.*` 阈值。如果把 `apply.autoConfidence` 提高到 0.85 以上，或者从 `apply.autoTypes` 中去掉 `command`，`init` 将什么也不记录，并提示没有找到新命令。
-- 在终端中，`archivist recall` 只搜索账本。Claude Code 中的 `/archivist recall` 还会搜索外部记忆。
+- `archivist recall` 和 `/archivist recall` 都只搜索账本。
+- 如果有条目等待转存到智能体的记忆，并且同意为“是”或“未询问”，`add`、`apply`、`edit` 和 `deprecate` 会在输出末尾加一行 `Archivist memory: …`。智能体根据这一行启动 `memory` 技能。
 
 `health` 和 `gc` 依赖使用历史，而使用历史几乎只在 Claude Code 中积累。在其他平台上，只有在已分析任务中执行过的命令才算作使用，因此 `gc` 会提议弃用几乎所有超过期限的陷阱和流程。执行 `--apply` 之前请先查看列表。详见[使用历史](how-it-works.md#使用历史)。
 
@@ -80,7 +82,7 @@ Archivist 的所有平台共用一个 CLI。它操作项目的知识库和所选
 - 不带 `--root` 时，命令作用于当前目录中的项目，因此请在项目目录中运行。在 Codex 中，`analysis --root` 会报错退出，而放在动作之后（`analysis enable --root`）或用于 `collection` 时，这个选项会被悄悄忽略。在 OpenCode 中，`analysis --root` 同样会报错退出，而放在 `status`、`enable` 或 `disable` 之后时，这个选项会被忽略。
 - 在 Codex 中，只要队列里还有已排期的任务（包括推迟 15 分钟的重试），`analysis run` 就会持续处理，因此可能运行很长时间。在 Antigravity 中，`analysis run` 对队列执行一次处理。
 - `register` 把项目加入 Antigravity 面板的列表。Antigravity CLI 中的 `init`、`add`、`status` 和 `panel` 也会登记项目。
-- `/archivist memory` 和 `/archivist log` 是 Claude Code mod 的命令，CLI 中没有。
+- `/archivist log` 是 Claude Code mod 的命令，CLI 中没有。Claude Code 中的 `/archivist memory` 显示的内容与 `archivist memory status` 相同。
 
 ## Web 面板
 
@@ -109,7 +111,7 @@ Archivist 的所有平台共用一个 CLI。它操作项目的知识库和所选
 
 删除和保留的内容：
 - 只删除带有 Archivist 生成标记的文件，手写的内容会保留。目录只有在变空后才会被删除。
-- 不带 `--purge` 时，账本、设置、`INDEX.md`、ADR、`.archivist/.local/`、其他平台的视图、Antigravity 面板的项目列表和外部记忆都会保留。命令会提示还剩下什么，以及如何移除插件。
+- 不带 `--purge` 时，账本、设置、`INDEX.md`、ADR、`.archivist/.local/`、其他平台的视图、Antigravity 面板的项目列表和外部记忆中的条目都会保留。命令会提示还剩下什么、智能体的记忆中还有多少条目，以及如何移除插件。
 - Codex 和 Antigravity 共用 `.agents/skills/` 目录。在其中一个平台上执行 `uninstall` 也会删除另一个平台的流程，后者会在自己的下一个会话开始时恢复它们。
 - `--purge` 还会删除整个 `.archivist/` 目录：
   - 账本、设置、`INDEX.md` 和 ADR；
@@ -120,7 +122,7 @@ Archivist 的所有平台共用一个 CLI。它操作项目的知识库和所选
 
 要从项目中彻底移除 Archivist：
 
-1. 如果条目曾发送到外部记忆，请在 Claude Code 中用 `/archivist memory clear` 命令清理。`uninstall` 不会动外部记忆。
+1. 如果条目曾发送到外部记忆，请在你曾表示同意的每个平台上，用 `clear` 参数调用 `memory` 技能。`uninstall` 不会动外部记忆，而 `--purge` 之后已发送条目的记账会被删除，只能手动移除那些项。
 2. 在每个已接入的平台上执行 `uninstall`，并停用该平台的插件。
 3. 删除 `.archivist/`：在停用最后一个插件之前执行 `uninstall --purge`，或者手动删除。
 

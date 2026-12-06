@@ -114,7 +114,7 @@ What the adapter tests cover:
 ## Structure
 
 ```
-src/core/                 data model, ledger, validation, rendering — shared TS for all platforms
+src/core/                 data model, ledger, validation, rendering, the agent-memory books — shared TS for all platforms
 src/analyzer/             signals, digest, prompts, model reply parsing, pipeline, report
 src/adapters/claude/mod/register.ts
                           Claude Code mod: events → activity log → analysis → report
@@ -178,6 +178,9 @@ Glossary:
 | доказательство | evidence | 证据 |
 | устаревшая (stale) | stale | 失效 |
 | внешняя память | external memory | 外部记忆 |
+| согласие | consent | 同意 |
+| метка | mark | 标记 |
+| порция | batch | 批次 |
 | база знаний | knowledge base | 知识库 |
 | панель | panel | 面板 |
 | сбор событий | event collection | 事件采集 |

@@ -36,6 +36,7 @@ ln -s /absolute/path/to/archivist/plugin-antigravity ~/.gemini/config/plugins/ar
 
 - Hooks：`SessionStart`（超时 15 秒）、`PreInvocation`（10 秒）、`PostToolUse`（10 秒）和 `Stop`（15 秒）。它们都会运行 `bin/run-hook.sh`。
 - 如果账本中有条目，`SessionStart` 会重建 `.archivist/antigravity/rules/`，并通过 `injectSteps` 把 `core.md` 注入会话。
+- 如果你已同意把知识保存到智能体的记忆中，并且有条目等待转存，`SessionStart` 会在 `core.md` 之后加一行 `Archivist memory: …`，见[外部记忆](memory.md)。
 - 绑定到路径的条目可以通过 `archivist-recall` 技能获取：没有按 glob 自动加载的机制。
 - `PreInvocation`、`PostToolUse` 和 `Stop` 把清理后的元数据采集到 `.archivist/.local/antigravity/` 中。启用分析时，任务摘要也写入那里。在 `Stop` 时，只从对话记录末尾截取智能体最后一条回复的简短片段。
 - 每个 hooks 事件都会把项目登记到面板的列表中。列表保存在 `~/.gemini/antigravity/archivist-state.json`，路径可以通过变量 `ARCHIVIST_ANTIGRAVITY_STATE` 更改。
@@ -52,10 +53,11 @@ ln -s /absolute/path/to/archivist/plugin-antigravity ~/.gemini/config/plugins/ar
 |---|---|
 | `archivist-setup` | 准备项目、记录命令、运行 `doctor`，并为面板登记项目 |
 | `archivist-panel` | 在 Antigravity 的右侧辅助面板中打开实时面板 |
-| `archivist-recall` | 在探索项目之前查找知识 |
+| `archivist-recall` | 在探索项目之前查找知识；查完账本后，智能体会用同样的词在连接的记忆中也搜索一遍 |
 | `archivist-remember` | 保存准确的命令或不明显的陷阱 |
 | `archivist-decide` | 以 ADR 形式记录已商定的决策 |
 | `archivist-triage` | 检查并处理提议；决策和删除需与用户确认 |
+| `archivist-memory` | 把条目转存到连接在智能体上的记忆中；`retry` 处理已推迟的条目，`clear` 移除已保存的内容 |
 | `archivist-collection` | 检查 hooks 的投递情况和后台分析状态 |
 
 Antigravity 包有自己的命令。`collection`、`analysis` 和 `register` 只有该包的 CLI 能识别，`plugin/bin/archivist --target antigravity` 不能。`panel` 在通用 CLI 中也有，但该包的 CLI 会同时登记项目：
@@ -142,7 +144,7 @@ node /absolute/path/to/archivist/plugin-antigravity/bin/archivist analysis statu
 
 Antigravity 始终基于摘要进行分析，并把所有变更送交审核。配置项 `analyzer.reflect`、`analyzer.curateModel`、`apply.auto*` 和 `review.promoteOnRepeat` 不影响分析。在这里，`apply.auto*` 只作用于项目初始化时记录的命令。空闲时长通过 `analyzer.idleSeconds` 设置，每日 token 预算通过 `analyzer.maxTokensPerDay` 设置。预算的计算方式见[设置](configuration.md#分析预算)页面。
 
-Claude Code 的外部记忆、额度窗口和报告相关参数不适用于 Antigravity。
+Claude Code 的额度窗口和报告相关参数不适用于 Antigravity。`memory.*` 配置项在所有平台上都生效，见[外部记忆](memory.md#项目设置)。
 
 ## 存储的内容与发送给模型的内容
 
@@ -155,7 +157,7 @@ Claude Code 的外部记忆、额度窗口和报告相关参数不适用于 Anti
 
 - 仅支持 macOS 和 Linux。内置的 `node` 和 `agy` 查找路径中，有一部分只存在于 macOS。如果在 Linux 上找不到 `agy`，请在 `antigravity.cliPath` 中指定它的路径。
 - 绑定到路径的条目不会自动加载：智能体通过 `archivist-recall` 查找它们。
-- 没有会话 baseline 对比，也没有外部记忆同步。
+- 没有会话 baseline 对比。
 
 ## 卸载
 
