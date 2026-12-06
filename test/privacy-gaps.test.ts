@@ -44,13 +44,13 @@ const MOD = "../src/adapters/claude/mod/register.js";
 
 const runTask = async (files: Record<string, string>) => {
   vi.resetModules();
-  const { register } = (await import(MOD)) as { register: (on: unknown, options: unknown) => void };
+  const { register } = (await import(MOD)) as { register: (on: unknown) => void };
   const handlers = new Map<string, (...a: unknown[]) => Promise<unknown>>();
   const on = (name: string, a: unknown, b?: unknown) => {
     handlers.set(name, (typeof a === "function" ? a : b) as (...a: unknown[]) => Promise<unknown>);
     return { catch: () => {} };
   };
-  register(on, {});
+  register(on);
   const { $, store } = fakeMod(files);
   const next = async (e: { answer?: string }) => ({ text: e.answer ?? "" });
   const fire = (name: string, e: Record<string, unknown>) => handlers.get(name)!($, e, next);

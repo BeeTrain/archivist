@@ -5,7 +5,6 @@ import { readProjectDocs } from "../core/docs.js";
 import { PATHS, joinPath, type Io, type Llm } from "../core/io.js";
 import { activeEntries, appendLedger, loadState, parseLedger } from "../core/ledger.js";
 import { withLock } from "../core/lock.js";
-import { factsForTask, type MemoryReader } from "../core/memory-search.js";
 import { redact } from "../core/privacy.js";
 import { groupAreas, renderAll } from "../core/render.js";
 import { appendAnalysis, appendMetrics, loadAnalyses, loadMetrics, toMetrics } from "../core/metrics.js";
@@ -62,7 +61,6 @@ export const analyzeSegment = async (args: {
   messages?: Message[];
   /** Tokens in the live context: above `forkMaxContextTokens` the reflection costs more than it is worth. */
   contextTokens?: number;
-  memory?: MemoryReader;
   reviewOnly?: boolean;
   shouldCommit?: () => Promise<boolean>;
   now: Date;
@@ -136,12 +134,10 @@ export const analyzeSegment = async (args: {
   notes = redact(notes).text;
   if (args.reviewOnly && notes.length > 40000) notes = `${notes.slice(0, 16000)}\n…\n${notes.slice(-24000)}`;
 
-  const remembered = await factsForTask(args.memory, { prompt: seg.prompts[0], edits: signals.edits, known: new Set(state.entries.keys()), startedAt: seg.startedAt });
   const note =
     [
       tooBig ? `reflect skipped: context ${args.contextTokens} tokens > ${config.analyzer.forkMaxContextTokens}` : "",
       expired.length ? `${expired.length} unreviewed proposals expired` : "",
-      remembered.note ?? "",
     ]
       .filter(Boolean)
       .join("; ") || undefined;
@@ -151,7 +147,7 @@ export const analyzeSegment = async (args: {
   // 2. Curate: notes → ops against the relevant existing entries.
   const c = await llm.complete({
     system: CURATE_SYSTEM,
-    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, memoryFacts: remembered.facts, language: config.language }),
+    prompt: curatePrompt({ notes, notesKind, signals: measured, candidates: inPlay, language: config.language }),
     maxTokens: 2500,
   });
   const curateUsage = toUsage(c.usage);
@@ -181,7 +177,6 @@ export const analyzeSegment = async (args: {
       skippedChanges,
       procedureCandidates: (await readLines(io, CANDIDATES)).map((l) => (JSON.parse(l) as { text: string }).text),
       pending: (await listProposals(io)).map((p) => ({ id: p.id, op: p.op })),
-      groundedIn: remembered.facts.length ? [notes, measured, ...inPlay.map((e) => `${e.title} ${e.content}`)].join("\n") : undefined,
     });
     if (args.reviewOnly) {
       v.proposals.push(...v.applied.map((outcome) => ({ ...outcome, reason: outcome.reason ?? `${io.target ?? "adapter"}: review required` })));
@@ -227,7 +222,6 @@ export const analyzeSegment = async (args: {
         notesKind,
         ...(reflectUsage ? { reflect: reflectUsage } : {}),
         curate: curateUsage,
-        ...(remembered.facts.length ? { memory: remembered.facts } : {}),
         ...(note ? { note } : {}),
         ...(error ? { error } : {}),
       },
