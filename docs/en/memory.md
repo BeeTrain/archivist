@@ -130,7 +130,7 @@ Call the `memory` skill.
 
 ## Moving from the direct connection
 
-Archivist 1.9.4 and earlier connected to OpenViking and mem0 itself, from Claude Code. This code is gone.
+Earlier versions of Archivist connected to OpenViking and mem0 themselves, from Claude Code. This code is gone.
 
 - The plugin fields in `/config` (memory system, address, key and the list of projects for the cloud) and the commands `/archivist memory sync`, `clear`, `on` and `off` are removed. `/archivist memory` now shows the status.
 - The items that the previous version wrote stay in memory. If you want the code to delete them, run `/archivist memory clear` before updating.

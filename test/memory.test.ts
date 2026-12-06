@@ -296,7 +296,7 @@ describe("status", () => {
       `Platform: claude · keys archivist/${project}/<id>`,
       'Consent: yes, memory "openviking"',
       "In memory: 1 · waiting: 1 · to remove: 0 · deferred: 0",
-      "Archivist 1.9.4 and earlier wrote entries to openviking directly: they may still be there, and this version does not track them.",
+      "Earlier versions of Archivist wrote entries to openviking directly: they may still be there, and this version does not track them.",
     ]);
   });
 

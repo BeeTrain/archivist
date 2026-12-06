@@ -130,7 +130,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 
 ## 从直接连接迁移
 
-Archivist 1.9.4 及更早版本会自己连接 OpenViking 和 mem0，且只能从 Claude Code 连接。这部分代码已经不存在。
+Archivist 的早期版本会自己连接 OpenViking 和 mem0，且只能从 Claude Code 连接。这部分代码已经不存在。
 
 - 插件在 `/config` 中的字段（记忆系统、地址、密钥和发送到云端的项目列表）以及命令 `/archivist memory sync`、`clear`、`on` 和 `off` 已被移除。`/archivist memory` 现在显示状态。
 - 旧版本写入的项仍留在记忆中。如果你希望由代码删除它们，请在更新之前执行 `/archivist memory clear`。

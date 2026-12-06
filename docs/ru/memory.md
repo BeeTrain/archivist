@@ -130,7 +130,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 
 ## Переход с прямого подключения
 
-Archivist 1.9.4 и более ранние версии подключались к OpenViking и mem0 сами, из Claude Code. Этого кода больше нет.
+Прежние версии Archivist подключались к OpenViking и mem0 сами, из Claude Code. Этого кода больше нет.
 
 - Убраны поля плагина в `/config` (система памяти, адрес, ключ и список проектов для облака) и команды `/archivist memory sync`, `clear`, `on` и `off`. `/archivist memory` теперь показывает статус.
 - Элементы, которые записала прежняя версия, остаются в памяти. Если хотите, чтобы их удалил код, выполните `/archivist memory clear` до обновления.

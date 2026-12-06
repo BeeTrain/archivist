@@ -308,6 +308,6 @@ export const memoryStatusText = async (args: { io: Io; project: string; seed?: M
     ...(state.clearing ? [`Clearing: ${counts.inMemory} left to remove. Run the Archivist memory skill with clear to continue.`] : []),
     ...(refused && counts.inMemory && !state.clearing ? [`${counts.inMemory} entries stay in "${state.memory ?? "memory"}": the Archivist memory skill with clear removes them.`] : []),
     ...(counts.deferred ? ["Deferred entries come back with: archivist memory pending --retry"] : []),
-    ...(earlier.length ? [`Archivist 1.9.4 and earlier wrote entries to ${earlier.join(", ")} directly: they may still be there, and this version does not track them.`] : []),
+    ...(earlier.length ? [`Earlier versions of Archivist wrote entries to ${earlier.join(", ")} directly: they may still be there, and this version does not track them.`] : []),
   ].join("\n");
 };
