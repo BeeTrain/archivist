@@ -17,4 +17,10 @@ describe("status line", () => {
     expect(countsText(11, 0)).toBe("📚 11 entries");
     expect(countsText(0, 0)).toBeUndefined();
   });
+
+  it("adds what waits for the agent's memory", () => {
+    expect(countsText(3, 1, 2)).toBe("📚 3 entries · 1 to review · 2 for memory");
+    expect(countsText(3, 0, 0)).toBe("📚 3 entries");
+    expect(countsText(0, 0, 2)).toBe("📚 0 entries · 2 for memory");
+  });
 });

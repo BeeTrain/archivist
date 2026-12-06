@@ -1,10 +1,11 @@
 import { mkdir, open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { findRoot, nodeIo } from "../../cli/node-io.js";
+import { findRoot, memorySeed, nodeIo } from "../../cli/node-io.js";
 import { loadConfig } from "../../core/config.js";
 import { relPath } from "../../core/io.js";
 import { loadState } from "../../core/ledger.js";
 import { withLock } from "../../core/lock.js";
+import { memoryReminder } from "../../core/memory.js";
 import { isExcluded } from "../../core/privacy.js";
 import { renderAll, renderCore } from "../../core/render.js";
 import { loadUsage } from "../../core/usage.js";
@@ -116,11 +117,12 @@ export const handleHook = async (input: Record<string, unknown>): Promise<Record
       return renderCore([...state.entries.values()], config, result.stale, await loadUsage(io));
     });
     if (!text) return {};
+    const reminder = await memoryReminder(io, "start", memorySeed(io.root));
     return {
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: `${text}\nScoped knowledge: use the Archivist recall skill or CLI before exploring.\n`,
+            systemMessage: `${text}\nScoped knowledge: use the Archivist recall skill or CLI before exploring.\n${reminder ? `${reminder}\n` : ""}`,
           },
         },
       ],

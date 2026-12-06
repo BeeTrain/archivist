@@ -22,6 +22,8 @@ import {
 import { nodeIo } from "../src/cli/node-io.js";
 import { DEFAULT_CONFIG } from "../src/core/config.js";
 import { PATHS } from "../src/core/io.js";
+import { appendLedger } from "../src/core/ledger.js";
+import { MEMORY_STATE } from "../src/core/memory.js";
 import { renderAll } from "../src/core/render.js";
 import { entry, memoryIo } from "./helpers.js";
 
@@ -97,6 +99,25 @@ describe("Antigravity adapter", () => {
       const steps = startOut.injectSteps as { systemMessage: { systemMessage: string } }[];
       expect(steps).toHaveLength(1);
       expect(steps[0]!.systemMessage.systemMessage).toContain("npm run build");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ends the session-start message with what waits for memory, and stays silent on an empty ledger", async () => {
+    const root = await mkdtemp(join(tmpdir(), "archivist-agy-memory-"));
+    try {
+      const io = nodeIo(root, "antigravity");
+      const start = () => handleHook({ conversationId: "conv-1", workspacePaths: [root], cwd: root, hookEventName: "SessionStart" });
+      await io.write(MEMORY_STATE, JSON.stringify({ v: 1, platforms: { antigravity: { consent: "yes", memory: "openviking", sent: {}, deferred: {} } } }));
+      expect(await start()).toEqual({});
+      const fact = entry({ id: "c", type: "command", title: "Build", content: "npm run build" });
+      await appendLedger(io, [{ v: 1, ts: fact.created, op: "add", entry: fact }]);
+      const steps = (await start()).injectSteps as { systemMessage: { systemMessage: string } }[];
+      expect(steps[0]!.systemMessage.systemMessage.endsWith("\nArchivist memory: 1 entry is waiting. Run the Archivist memory skill to carry it to the memory connected to this agent.\n")).toBe(true);
+      await io.write(MEMORY_STATE, JSON.stringify({ v: 1, platforms: { antigravity: { consent: "unasked", sent: {}, deferred: {} } } }));
+      const quiet = (await start()).injectSteps as { systemMessage: { systemMessage: string } }[];
+      expect(quiet[0]!.systemMessage.systemMessage).not.toContain("Archivist memory:");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

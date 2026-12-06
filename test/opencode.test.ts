@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { DEFAULT_CONFIG } from "../src/core/config.js";
 import { appendLedger, loadState } from "../src/core/ledger.js";
+import { allowMemory, noMemory, updateMemoryState } from "../src/core/memory.js";
 import { listProposals } from "../src/core/review.js";
 import { renderAll } from "../src/core/render.js";
 import { emptyUsage } from "../src/core/types.js";
@@ -84,6 +85,28 @@ describe("OpenCode 2.2.5", () => {
     expect(await knowledge(io, ["src/db.ts"])).toContain("Use explicit transactions");
     expect(await knowledge(io, ["src/db.ts"])).not.toContain("Unusable old knowledge");
     expect((await knowledge(io, ["src/db.ts"])).length).toBeLessThan(10000);
+  });
+
+  it("ends the injected knowledge with what waits for memory, once the human said yes", async () => {
+    const io = { ...memoryIo(), target: "opencode" as const };
+    const fact = entry({ id: "c", type: "command", title: "Test", content: "npm test" });
+    await appendLedger(io, [{ v: 1, ts: fact.created, op: "add", entry: fact }]);
+    expect(await knowledge(io)).not.toContain("Archivist memory:");
+    await updateMemoryState(io, (state) => allowMemory(state, "openviking"));
+    expect((await knowledge(io)).endsWith("\nArchivist memory: 1 entry is waiting. Run the Archivist memory skill to carry it to the memory connected to this agent.")).toBe(true);
+    await io.write(".archivist/config.json", '{"memory":{"enabled":false}}');
+    expect(await knowledge(io)).not.toContain("Archivist memory:");
+    await io.write(".archivist/config.json", "{}");
+    await updateMemoryState(io, noMemory);
+    expect(await knowledge(io)).not.toContain("Archivist memory:");
+  });
+
+  it("takes the consent from the main checkout when this copy has none", async () => {
+    const io = { ...memoryIo(), target: "opencode" as const };
+    const fact = entry({ id: "c", type: "command", title: "Test", content: "npm test" });
+    await appendLedger(io, [{ v: 1, ts: fact.created, op: "add", entry: fact }]);
+    const seed = async () => JSON.stringify({ v: 1, platforms: { opencode: { consent: "yes", memory: "openviking", sent: {}, deferred: {} } } });
+    expect(await knowledge(io, [], seed)).toContain("Archivist memory: 1 entry is waiting.");
   });
 
   it("recovers persisted tasks, deduplicates events and sends every operation to review", async () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,50 +10,12 @@ import { analyzeSegment } from "../src/analyzer/pipeline.js";
 import { digestFromMessages } from "../src/analyzer/digest.js";
 import { computeSignals, signalsText } from "../src/analyzer/signals.js";
 import { PATHS, type Llm } from "../src/core/io.js";
-import { config, memoryIo, segment } from "./helpers.js";
+import { config, loadMod, memoryIo, segment } from "./helpers.js";
 
 const fakeSecret = () => ["sk", "ant", "a1B2c3D4e5F6g7H8i9J0kLmN"].join("-");
 
-const fakeMod = (files: Record<string, string>) => {
-  const fs = new Map(Object.entries(files));
-  const store = new Map<string, unknown>();
-  const $ = {
-    session: { root: async () => "/proj", id: async () => "sess-1", messages: async () => [] },
-    command: { register: async () => {} },
-    store: {
-      get: async (k: string) => store.get(k),
-      set: async (k: string, v: unknown) => void store.set(k, structuredClone(v)),
-      delete: async (k: string) => void store.delete(k),
-      keys: async () => [...store.keys()],
-    },
-    clock: { after: () => ({ cancel: () => {} }), sleep: async () => {} },
-    fs: {
-      exists: async (p: string) => fs.has(p) || [...fs.keys()].some((k) => k.startsWith(`${p}/`)),
-      read: async (p: string) => fs.get(p),
-      write: async (p: string, t: string) => void fs.set(p, t),
-      list: async (p: string) => [...new Set([...fs.keys()].filter((k) => k.startsWith(`${p}/`)).map((k) => k.slice(p.length + 1).split("/")[0]!))].map((name) => ({ name })),
-      stat: async () => ({ mtimeMs: Date.now() }),
-    },
-    process: { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
-    ui: { status: () => {}, toast: () => {} },
-  };
-  return { $, store };
-};
-
-const MOD = "../src/adapters/claude/mod/register.js";
-
 const runTask = async (files: Record<string, string>) => {
-  vi.resetModules();
-  const { register } = (await import(MOD)) as { register: (on: unknown) => void };
-  const handlers = new Map<string, (...a: unknown[]) => Promise<unknown>>();
-  const on = (name: string, a: unknown, b?: unknown) => {
-    handlers.set(name, (typeof a === "function" ? a : b) as (...a: unknown[]) => Promise<unknown>);
-    return { catch: () => {} };
-  };
-  register(on);
-  const { $, store } = fakeMod(files);
-  const next = async (e: { answer?: string }) => ({ text: e.answer ?? "" });
-  const fire = (name: string, e: Record<string, unknown>) => handlers.get(name)!($, e, next);
+  const { store, fire } = await loadMod(files);
   await fire("session.start", {});
   await fire("turn.start", { turnId: "t1", text: "my private prompt" });
   await fire("classic.PostToolUse", { tool_name: "Read", tool_input: { file_path: "/proj/src/a.ts" } });

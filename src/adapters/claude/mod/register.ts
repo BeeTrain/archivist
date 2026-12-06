@@ -15,10 +15,12 @@ import { isExcluded, redact } from '../../../core/privacy.js'
 import { applyProposals, deprecateEntry, describeOp, editEntry, editFromOptions, listProposals, pick, reviewText, skipProposals } from '../../../core/review.js'
 import { parseOptions, splitArgs } from '../../../core/args.js'
 import { healthText, recallText, statsText } from '../../../core/maintenance.js'
+import { MEMORY_STATE, loadMemoryState, memoryCounts, memoryOff, memoryReminder, memoryStatusText, projectId, type MemorySeed } from '../../../core/memory.js'
+import { findStale } from '../../../core/render.js'
 import { logKey, withLine } from '../../../core/log.js'
 import { countsText, shouldRecount, type StatusKind } from '../../../core/status.js'
 import { truncate } from '../../../core/text.js'
-import { addUsage, emptyUsage, weightedTokens, type Message, type Segment, type ToolEvent, type Usage } from '../../../core/types.js'
+import { addUsage, emptyUsage, weightedTokens, type Entry, type Message, type Segment, type ToolEvent, type Usage } from '../../../core/types.js'
 import { analyzeSegment } from '../../../analyzer/pipeline.js'
 import { afterFailure, MAX_FAILURES } from '../../../core/attempts.js'
 import { holdOf, type RateLimit } from '../../../core/hold.js'
@@ -210,11 +212,39 @@ function showStatus($: any, text: string | undefined, kind: StatusKind): void {
   $.ui.status(text)
 }
 
+async function gitOutput($: any, base: string, args: string[]): Promise<string | undefined> {
+  const run = await $.process.run(['git', '-C', base, ...args])
+  return run.exitCode === 0 ? String(run.stdout ?? '').trim() || undefined : undefined
+}
+
+async function memoryProject($: any, base: string, config: Config): Promise<string> {
+  return config.memory.project !== 'auto' ? config.memory.project : projectId(await gitOutput($, base, ['remote', 'get-url', 'origin']), base)
+}
+
+const withoutTrailingSlash = (path: string): string => path.replace(/\/+$/, '')
+
+function modSeed($: any, base: string): MemorySeed {
+  return async () => {
+    const shared = await gitOutput($, base, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    const main = shared ? withoutTrailingSlash(shared).replace(/\/[^/]+$/, '') : undefined
+    if (!main || main === withoutTrailingSlash(base)) return undefined
+    const file = joinPath(main, MEMORY_STATE)
+    return (await $.fs.exists(file)) ? await $.fs.read(file) : undefined
+  }
+}
+
+async function waitingForMemory($: any, io: Io, entries: Map<string, Entry>): Promise<number> {
+  const memory = await loadMemoryState(io, modSeed($, io.root))
+  if (memory.consent !== 'yes' || memoryOff(await loadConfig(io))) return 0
+  const counts = memoryCounts(entries, await findStale(io, entries), memory)
+  return counts.save + counts.remove
+}
+
 async function refreshStatus($: any, io: Io): Promise<void> {
   const state = await loadState(io)
   const n = activeEntries(state.entries).length
   const queued = (await listProposals(io)).length
-  showStatus($, countsText(n, queued), 'counts')
+  showStatus($, countsText(n, queued, await waitingForMemory($, io, state.entries)), 'counts')
 }
 
 /** Runs the pipeline over one finished task. `current` = it belongs to this live session (messages and fork available). */
@@ -313,7 +343,7 @@ export function register(on: On): void {
     await $.command.register({
       name: 'archivist',
       description: 'Archivist: what it learned from the last task (report) or the knowledge base status (status)',
-      argumentHint: '[report|status|health|stats|recall <words>|review|apply <n>|skip <n>|edit <id> …|deprecate <id> --reason …|log]',
+      argumentHint: '[report|status|health|stats|recall <words>|review|apply <n>|skip <n>|edit <id> …|deprecate <id> --reason …|memory|log]',
     })
 
     // Tasks waiting for analysis: this session's (a module reload dropped their timer; the open one is closed
@@ -342,6 +372,13 @@ export function register(on: On): void {
     }
     await refreshStatus($, makeIo($, root))
     return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('classic.SessionStart', async ($, e, next) => {
+    const r = await next(e)
+    const base = root || (await $.session.root())
+    const line = await memoryReminder(makeIo($, base), 'start', modSeed($, base))
+    return line ? { ...r, additionalContext: [...(r.additionalContext ?? []), line] } : r
   }).catch(($, e, next) => next(e))
 
   on('session.attach', async ($, e, next) => {
@@ -453,6 +490,10 @@ export function register(on: On): void {
           : await editEntry(io, cfg, id, editFromOptions(opts), now)
       await refreshStatus($, io)
       return { text: r.ok ? `${verb === 'edit' ? 'Updated' : 'Retired'} \`${r.entry.id}\`: ${r.entry.title}` : `Not changed: ${r.reason}` }
+    }
+    if (verb === 'memory') {
+      const status = await memoryStatusText({ io, project: await memoryProject($, root, cfg), seed: modSeed($, root) })
+      return { text: `${status}\nCarrying entries to memory is the agent's job: run the archivist:memory skill.` }
     }
     if (verb === 'stats') return { text: await statsText(io, (await loadState(io)).entries) }
     if (verb === 'health')

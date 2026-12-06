@@ -1019,6 +1019,23 @@ var expireProposals = async (io, config, now) => {
 };
 
 // src/core/memory.ts
+var segment = (s) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+var localProject = (path) => `local/${segment(path.replace(/\.git$/, "").split("/").filter(Boolean).at(-1) ?? "project") || "project"}`;
+var hostAndPath = (remote) => {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) {
+    const url = new URL(remote);
+    return url.hostname ? [url.hostname, url.pathname] : void 0;
+  }
+  const scp = remote.match(/^(?:[^@/]+@)?([^:/]+):(.+)$/);
+  return scp ? [scp[1], scp[2]] : void 0;
+};
+var projectId = (remote, root2) => {
+  const url = remote?.trim();
+  const parts = url ? hostAndPath(url) : void 0;
+  if (!parts) return localProject(url || root2);
+  const [host, path] = parts;
+  return [host, ...path.replace(/\.git$/, "").split("/")].map(segment).filter(Boolean).join("/");
+};
 var MEMORY_STATE = ".archivist/.local/agent-memory.json";
 var REMOVED = "removed";
 var CONSENTS = ["unasked", "yes", "no", "none"];
@@ -1045,7 +1062,10 @@ var rawPlatforms = (text) => {
   }
 };
 var stateText = async (io, seed) => await io.read(MEMORY_STATE) ?? await seed?.();
+var platformOf = (io) => io.target ?? "claude";
 var loadMemoryPlatforms = async (io, seed) => Object.fromEntries(Object.entries(rawPlatforms(await stateText(io, seed))).map(([platform, block]) => [platform, readPlatform(block)]));
+var loadMemoryState = async (io, seed) => readPlatform(rawPlatforms(await stateText(io, seed))[platformOf(io)]);
+var memoryKey = (project, id) => `archivist/${project}/${id}`;
 var inOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var isSent = (state, id) => Object.hasOwn(state.sent, id);
 var tally = (entries, stale, state, retry = false) => {
@@ -1061,8 +1081,46 @@ var memoryCounts = (entries, stale, state) => {
   const counted = tally(entries, stale, state);
   return { inMemory: Object.keys(state.sent).length, save: counted.save.length, remove: counted.remove.length, deferred: counted.deferred };
 };
+var memoryOff = (config) => !config.enabled ? "Archivist is disabled for this project (enabled: false in .archivist/config.json)" : !config.memory.enabled ? "memory carry-over is off for this project (memory.enabled: false in .archivist/config.json)" : void 0;
+var reminderLine = (consent, waiting, at) => {
+  if (!waiting || consent === "no" || consent === "none" || at === "start" && consent !== "yes") return void 0;
+  const what = waiting === 1 ? "1 entry is waiting. Run the Archivist memory skill to carry it" : `${waiting} entries are waiting. Run the Archivist memory skill to carry them`;
+  return `Archivist memory: ${what} to the memory connected to this agent.`;
+};
+var memoryWaiting = async (io, seed) => {
+  const state = await loadMemoryState(io, seed);
+  if (state.consent === "no" || state.consent === "none" || memoryOff(await loadConfig(io))) return { consent: state.consent, waiting: 0 };
+  const { entries } = await loadState(io);
+  const counted = tally(entries, await findStale(io, entries), state);
+  return { consent: state.consent, waiting: counted.save.length + counted.remove.length };
+};
+var memoryReminder = async (io, at, seed) => {
+  const { consent, waiting } = await memoryWaiting(io, seed);
+  return reminderLine(consent, waiting, at);
+};
 var CONSENT_WORDS = { unasked: "not asked", yes: "yes", no: "no", none: "no memory connected" };
 var consentWord = (consent) => CONSENT_WORDS[consent];
+var consentLine = (state) => `Consent: ${consentWord(state.consent)}${state.consent === "yes" ? `, memory "${state.memory}"` : ""}`;
+var earlierStores = async (io) => (await io.list(".archivist/.local")).flatMap((name) => name.match(/^memory-(.+)\.json$/)?.[1] ?? []).sort(inOrder);
+var memoryStatusText = async (args) => {
+  const { io, project } = args;
+  const state = await loadMemoryState(io, args.seed);
+  const off = memoryOff(await loadConfig(io));
+  const { entries } = await loadState(io);
+  const counts = memoryCounts(entries, await findStale(io, entries), state);
+  const refused = state.consent === "no" || state.consent === "none";
+  const earlier = await earlierStores(io);
+  return [
+    off ? `Memory carry-over: off (${off})` : "Memory carry-over: on",
+    `Platform: ${platformOf(io)} \xB7 keys ${memoryKey(project, "<id>")}`,
+    consentLine(state),
+    `In memory: ${counts.inMemory} \xB7 waiting: ${counts.save} \xB7 to remove: ${counts.remove} \xB7 deferred: ${counts.deferred}`,
+    ...state.clearing ? [`Clearing: ${counts.inMemory} left to remove. Run the Archivist memory skill with clear to continue.`] : [],
+    ...refused && counts.inMemory && !state.clearing ? [`${counts.inMemory} entries stay in "${state.memory ?? "memory"}": the Archivist memory skill with clear removes them.`] : [],
+    ...counts.deferred ? ["Deferred entries come back with: archivist memory pending --retry"] : [],
+    ...earlier.length ? [`Archivist 1.9.4 and earlier wrote entries to ${earlier.join(", ")} directly: they may still be there, and this version does not track them.`] : []
+  ].join("\n");
+};
 
 // src/core/maintenance.ts
 var RECENT = 30;
@@ -1224,7 +1282,7 @@ var withLine = (lines, line, at, max = LOG_LINES) => [...lines ?? [], `${at.toIS
 
 // src/core/status.ts
 var shouldRecount = (kind) => kind !== "event";
-var countsText = (entries, queued) => entries || queued ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}` : void 0;
+var countsText = (entries, queued, forMemory = 0) => entries || queued || forMemory ? `\u{1F4DA} ${entries} entries${queued ? ` \xB7 ${queued} to review` : ""}${forMemory ? ` \xB7 ${forMemory} for memory` : ""}` : void 0;
 
 // src/core/docs.ts
 var PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
@@ -1567,13 +1625,13 @@ var pickCandidates = (entries, seg2, edits, k2 = TOP_K) => {
   for (const e of [...scoped, ...ranked]) if (!out.includes(e) && out.length < k2) out.push(e);
   return out;
 };
-var alreadyAnalysed = async (io, segment) => (await loadAnalyses(io)).some((a) => a.segment === segment) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment) || (await listProposals(io)).some((p) => p.src?.segment === segment);
+var alreadyAnalysed = async (io, segment2) => (await loadAnalyses(io)).some((a) => a.segment === segment2) || parseLedger(await io.read(PATHS.ledger) ?? "").records.some((r) => r.src?.segment === segment2) || (await listProposals(io)).some((p) => p.src?.segment === segment2);
 var analyzeSegment = async (args) => {
-  const { io, llm, config, segment, now } = args;
+  const { io, llm, config, segment: segment2, now } = args;
   const excluded = (text) => mentionsExcluded(text ?? "", config.privacy.excludePaths, io.root);
   const seg2 = {
-    ...segment,
-    tools: segment.tools.map((tool) => ({
+    ...segment2,
+    tools: segment2.tools.map((tool) => ({
       ...tool,
       target: excluded(tool.target) ? void 0 : tool.target,
       error: excluded(tool.error) ? void 0 : tool.error
@@ -1906,11 +1964,34 @@ function showStatus($, text, kind) {
   statusKind = kind;
   $.ui.status(text);
 }
+async function gitOutput($, base, args) {
+  const run = await $.process.run(["git", "-C", base, ...args]);
+  return run.exitCode === 0 ? String(run.stdout ?? "").trim() || void 0 : void 0;
+}
+async function memoryProject($, base, config) {
+  return config.memory.project !== "auto" ? config.memory.project : projectId(await gitOutput($, base, ["remote", "get-url", "origin"]), base);
+}
+var withoutTrailingSlash = (path) => path.replace(/\/+$/, "");
+function modSeed($, base) {
+  return async () => {
+    const shared = await gitOutput($, base, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const main = shared ? withoutTrailingSlash(shared).replace(/\/[^/]+$/, "") : void 0;
+    if (!main || main === withoutTrailingSlash(base)) return void 0;
+    const file = joinPath(main, MEMORY_STATE);
+    return await $.fs.exists(file) ? await $.fs.read(file) : void 0;
+  };
+}
+async function waitingForMemory($, io, entries) {
+  const memory = await loadMemoryState(io, modSeed($, io.root));
+  if (memory.consent !== "yes" || memoryOff(await loadConfig(io))) return 0;
+  const counts = memoryCounts(entries, await findStale(io, entries), memory);
+  return counts.save + counts.remove;
+}
 async function refreshStatus($, io) {
   const state = await loadState(io);
   const n = activeEntries(state.entries).length;
   const queued = (await listProposals(io)).length;
-  showStatus($, countsText(n, queued), "counts");
+  showStatus($, countsText(n, queued, await waitingForMemory($, io, state.entries)), "counts");
 }
 async function analyse($, stored, current) {
   const s = stored.seg;
@@ -2000,7 +2081,7 @@ function register(on) {
     await $.command.register({
       name: "archivist",
       description: "Archivist: what it learned from the last task (report) or the knowledge base status (status)",
-      argumentHint: "[report|status|health|stats|recall <words>|review|apply <n>|skip <n>|edit <id> \u2026|deprecate <id> --reason \u2026|log]"
+      argumentHint: "[report|status|health|stats|recall <words>|review|apply <n>|skip <n>|edit <id> \u2026|deprecate <id> --reason \u2026|memory|log]"
     });
     const waiting = /* @__PURE__ */ new Map();
     for (const key of await $.store.keys()) {
@@ -2026,6 +2107,12 @@ function register(on) {
     }
     await refreshStatus($, makeIo($, root));
     return next(e);
+  }).catch(($, e, next) => next(e));
+  on("classic.SessionStart", async ($, e, next) => {
+    const r = await next(e);
+    const base = root || await $.session.root();
+    const line = await memoryReminder(makeIo($, base), "start", modSeed($, base));
+    return line ? { ...r, additionalContext: [...r.additionalContext ?? [], line] } : r;
   }).catch(($, e, next) => next(e));
   on("session.attach", async ($, e, next) => {
     const r = await next(e);
@@ -2123,6 +2210,11 @@ function register(on) {
       const r = verb === "deprecate" ? await deprecateEntry(io, cfg, id, opts.reason ?? "", now) : await editEntry(io, cfg, id, editFromOptions(opts), now);
       await refreshStatus($, io);
       return { text: r.ok ? `${verb === "edit" ? "Updated" : "Retired"} \`${r.entry.id}\`: ${r.entry.title}` : `Not changed: ${r.reason}` };
+    }
+    if (verb === "memory") {
+      const status = await memoryStatusText({ io, project: await memoryProject($, root, cfg), seed: modSeed($, root) });
+      return { text: `${status}
+Carrying entries to memory is the agent's job: run the archivist:memory skill.` };
     }
     if (verb === "stats") return { text: await statsText(io, (await loadState(io)).entries) };
     if (verb === "health")

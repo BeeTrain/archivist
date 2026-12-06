@@ -3582,6 +3582,7 @@ init_config();
 init_io();
 init_ledger();
 init_lock();
+init_memory();
 init_privacy();
 init_render();
 init_usage();
@@ -3714,13 +3715,15 @@ var handleHook = async (input) => {
       return renderCore([...state.entries.values()], config, result.stale, await loadUsage(io));
     });
     if (!text) return {};
+    const reminder = await memoryReminder(io, "start", memorySeed(io.root));
     return {
       injectSteps: [
         {
           systemMessage: {
             systemMessage: `${text}
 Scoped knowledge: use the Archivist recall skill or CLI before exploring.
-`
+${reminder ? `${reminder}
+` : ""}`
           }
         }
       ]

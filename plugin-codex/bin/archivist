@@ -3453,6 +3453,7 @@ init_ledger();
 init_render();
 init_privacy();
 init_node_io();
+init_memory();
 init_lock();
 init_queue();
 import { createHash as createHash2 } from "node:crypto";
@@ -3511,9 +3512,16 @@ var handleHook = async (input) => {
       const result = await renderAll(io, state.entries, config);
       return renderCore([...state.entries.values()], config, result.stale);
     });
-    return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${text}
+    const reminder = await memoryReminder(io, "start", memorySeed(io.root));
+    return {
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: `${text}
 Scoped knowledge: use the Archivist recall skill before exploring.
-` } };
+${reminder ? `${reminder}
+` : ""}`
+      }
+    };
   }
   return {};
 };

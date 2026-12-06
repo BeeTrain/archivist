@@ -1,7 +1,7 @@
 import { define, type Context } from "@opencode/plugin/promise/plugin";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findRoot, nodeIo } from "../../cli/node-io.js";
+import { findRoot, memorySeed, nodeIo } from "../../cli/node-io.js";
 import { loadConfig } from "../../core/config.js";
 import { withLock } from "../../core/lock.js";
 import { loadState } from "../../core/ledger.js";
@@ -19,6 +19,9 @@ export const setup = async (ctx: Context, packageDirectory = fileURLToPath(new U
   const io = nodeIo(findRoot(directory), "opencode");
   const collector = new Collector(io, (config, model, signal) => opencodeLlm(ctx.experimental.generate.text, config.opencode, model, signal));
   const controller = new AbortController();
+  const fromMainCheckout = memorySeed(io.root);
+  let mainCheckoutState: Promise<string | undefined> | undefined;
+  const seed = () => (mainCheckoutState ??= fromMainCheckout());
   const cli = join(packageDirectory, "bin/archivist");
   let eventWork: Promise<void> = Promise.resolve();
   let pumping = false;
@@ -96,7 +99,7 @@ export const setup = async (ctx: Context, packageDirectory = fileURLToPath(new U
       await collector.model(event.sessionID, event.model);
       const task = (await tasks(io)).find((task) => task.sessionID === event.sessionID);
       const touched = task?.segment.tools.filter((tool) => tool.tool === "Read" || tool.tool === "Edit").flatMap((tool) => tool.target ? [tool.target] : []) ?? [];
-      const text = await knowledge(io, touched);
+      const text = await knowledge(io, touched, seed);
       if (text) event.system.push({ type: "text", text });
     } catch { failure(); }
   });
