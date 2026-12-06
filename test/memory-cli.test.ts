@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -125,6 +125,18 @@ describe("archivist memory", () => {
     expect((await run(io, "clear")).text).toBe("Nothing to clear: no entries are recorded as sent.");
   });
 
+  it("still lists what a clear must remove in a project that switched carry-over off", async () => {
+    const io = await withLedger(gotcha);
+    await run(io, "allow", "--memory", "openviking");
+    await run(io, "done", `gk-1@${ts}`);
+    await io.write(".archivist/config.json", '{"memory":{"enabled":false}}');
+    await run(io, "clear");
+    expect(await work(io)).toMatchObject({ enabled: false, clearing: true, save: [], remove: [{ mark: "gk-1@removed" }] });
+    expect((await run(io, "pending")).text).toContain("gk-1@removed");
+    await run(io, "done", "gk-1@removed");
+    expect(await work(io)).toMatchObject({ clearing: false, remove: [] });
+  });
+
   it("refuses allow without a name and unknown subcommands", async () => {
     const io = memoryIo();
     expect(await run(io, "allow")).toEqual({ text: "allow needs --memory <name>: the memory as the agent sees it", code: 2 });
@@ -135,6 +147,22 @@ describe("archivist memory", () => {
       code: 2,
     });
     expect(io.files.size).toBe(0);
+  });
+});
+
+describe("the memory skill", () => {
+  const skills = ["plugin/skills/memory", "plugin-codex/skills/memory", "plugin-opencode/skills/memory", "plugin-antigravity/skills/archivist-memory"];
+
+  it.each(skills)("%s names every field the command hands out for an item", async (skill) => {
+    const io = await withLedger(gotcha);
+    await run(io, "allow", "--memory", "openviking");
+    const [item] = (await work(io)).save;
+    const text = await readFile(join(skill, "SKILL.md"), "utf8");
+    expect(Object.keys(item).filter((field) => field !== "title" && !text.includes(`\`${field}\``))).toEqual([]);
+  });
+
+  it.each(skills)("%s goes on with a clear in a project that switched carry-over off", async (skill) => {
+    expect(await readFile(join(skill, "SKILL.md"), "utf8")).toContain("If `enabled` is false and `clearing` is false,");
   });
 });
 
@@ -154,6 +182,43 @@ describe("what uninstall says about memory", () => {
 
 describe("git facts for memory", () => {
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { stdio: "ignore" });
+
+  const inScratch = async (body: (dir: string) => Promise<void>) => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "archivist-seed-")));
+    try {
+      await body(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+  const repository = async (path: string) => {
+    await mkdir(path, { recursive: true });
+    git(path, "init", "-q");
+    git(path, "commit", "-q", "--allow-empty", "-m", "start");
+  };
+  const allowedState = '{"v":1,"platforms":{"claude":{"consent":"yes","memory":"openviking","sent":{},"deferred":{}}}}';
+
+  it("gives a project nested in a repository nothing from the repository's root", () =>
+    inScratch(async (dir) => {
+      const nested = join(dir, "packages/a");
+      await repository(dir);
+      await mkdir(join(dir, ".archivist/.local"), { recursive: true });
+      await mkdir(join(nested, ".archivist"), { recursive: true });
+      await writeFile(join(dir, MEMORY_STATE), allowedState);
+      expect(await memorySeed(nested)()).toBeUndefined();
+    }));
+
+  it("gives a worktree of a bare repository nothing from the folder around it", () =>
+    inScratch(async (dir) => {
+      const bare = join(dir, "proj/.bare");
+      const tree = join(dir, "proj/tree");
+      await repository(join(dir, "source"));
+      git(dir, "clone", "-q", "--bare", join(dir, "source"), bare);
+      git(bare, "worktree", "add", "-q", tree);
+      await mkdir(join(dir, "proj/.archivist/.local"), { recursive: true });
+      await writeFile(join(dir, "proj", MEMORY_STATE), allowedState);
+      expect(await memorySeed(tree)()).toBeUndefined();
+    }));
 
   it("reads the main checkout's state from a worktree, and nothing from the main checkout itself", async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), "archivist-seed-")));

@@ -19,9 +19,9 @@ node "<plugin-root>/bin/archivist" memory pending --json
 
    With the argument `retry`, add `--retry`. With the argument `clear`, first run `node "<plugin-root>/bin/archivist" memory clear`.
 
-   If `enabled` is false, say the `reason` in one line and stop.
+   If `enabled` is false and `clearing` is false, say the `reason` in one line and stop.
 
-2. Settle which memory, and whether you may use it. When `clearing` is true, skip this step.
+2. Settle which memory, and whether you may use it. When `clearing` is true, skip this step and use the memory named in `memory`; if it is not connected, say so and stop: mark nothing.
    - No memory system is connected: run `node "<plugin-root>/bin/archivist" memory none`, say so in one line and stop.
    - A memory is configured but does not answer: mark nothing, say so and stop.
    - Several are connected: ask the user which one to use.
@@ -29,14 +29,14 @@ node "<plugin-root>/bin/archivist" memory pending --json
    - Ask the user once, naming the memory, whether to save this project's knowledge there, when `consent` is `unasked`, when the memory you would use is not the one in `memory`, or when the user called this skill themself while `consent` is `no` or `none`. On a yes run `node "<plugin-root>/bin/archivist" memory allow --memory "<name>"`, with the name of the MCP server or plugin exactly as you see it, and get the work again. On a no run `node "<plugin-root>/bin/archivist" memory deny` and stop.
    - `waiting` is 0: say in one line that nothing waits and stop.
 
-3. Save. For each item in `save`, look in memory for an item with its `key`, or with the same `Archivist <id>` in its last line:
+3. Save. For each item in `save`, look in memory for an item with its `key`, or one whose last line starts with its `signature`:
    - found, with the same `updated` as the last line of `text`: write nothing;
    - found, older: replace it with `text`;
-   - not found: add `text` under `key`.
+   - not found: add `text` under `key`. If the tool has no keys of its own, add `text` as it is: its last line is how the item is found again.
 
    Save `text` word for word. If the tool has a mode that extracts or rewrites facts, turn it off. If the tool separates personal from shared memory, use the project's shared memory. Search for the whole batch in one query when the tool allows it.
 
-4. Remove. For each item in `remove`, delete the memory item with that `key`, if the tool can delete.
+4. Remove. For each item in `remove`, find the memory item with that `key`, or one whose last line starts with its `signature`, and delete it, if the tool can delete.
 
 5. Report what happened:
 
@@ -45,7 +45,7 @@ node "<plugin-root>/bin/archivist" memory done <mark> <mark> …
 node "<plugin-root>/bin/archivist" memory skip <mark> <mark> …
 ```
 
-   `done` takes the marks of what is now true in memory: saved, found up to date, deleted, or already absent. `skip` takes the marks of what the tool cannot do: it has no delete, or it refuses the same item again. After a connection error stop: do not try the rest and skip nothing, it waits for next time.
+   `done` takes the marks of what is now true in memory: saved, found up to date, deleted, or absent after you looked for it by `key` and by `signature`. Each item carries its own `mark`. `skip` takes the marks of what the tool cannot do: it has no delete, or it refuses the same item again. After a connection error stop: do not try the rest and skip nothing, it waits for next time.
 
 6. One batch per call: do not fetch the next one. The argument `clear` is the exception: repeat steps 1, 4 and 5 until `remove` is empty.
 

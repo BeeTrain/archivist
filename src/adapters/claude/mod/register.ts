@@ -15,7 +15,7 @@ import { isExcluded, redact } from '../../../core/privacy.js'
 import { applyProposals, deprecateEntry, describeOp, editEntry, editFromOptions, listProposals, pick, reviewText, skipProposals } from '../../../core/review.js'
 import { parseOptions, splitArgs } from '../../../core/args.js'
 import { healthText, recallText, statsText } from '../../../core/maintenance.js'
-import { MEMORY_STATE, loadMemoryState, memoryCounts, memoryOff, memoryReminder, memoryStatusText, projectId, type MemorySeed } from '../../../core/memory.js'
+import { MEMORY_STATE, loadMemoryState, mainCheckout, memoryCounts, memoryOff, memoryReminder, memoryStatusText, projectId, type MemorySeed } from '../../../core/memory.js'
 import { findStale } from '../../../core/render.js'
 import { logKey, withLine } from '../../../core/log.js'
 import { countsText, shouldRecount, type StatusKind } from '../../../core/status.js'
@@ -213,8 +213,12 @@ function showStatus($: any, text: string | undefined, kind: StatusKind): void {
 }
 
 async function gitOutput($: any, base: string, args: string[]): Promise<string | undefined> {
-  const run = await $.process.run(['git', '-C', base, ...args])
-  return run.exitCode === 0 ? String(run.stdout ?? '').trim() || undefined : undefined
+  try {
+    const run = await $.process.run(['git', '-C', base, ...args])
+    return run.exitCode === 0 ? String(run.stdout ?? '').trim() || undefined : undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function memoryProject($: any, base: string, config: Config): Promise<string> {
@@ -223,13 +227,24 @@ async function memoryProject($: any, base: string, config: Config): Promise<stri
 
 const withoutTrailingSlash = (path: string): string => path.replace(/\/+$/, '')
 
+const seedFiles = new Map<string, Promise<string | undefined>>()
+
+async function seedFile($: any, base: string): Promise<string | undefined> {
+  const top = await gitOutput($, base, ['rev-parse', '--show-toplevel'])
+  const main = mainCheckout(await gitOutput($, base, ['worktree', 'list', '--porcelain']))
+  if (!top || !main || withoutTrailingSlash(top) !== withoutTrailingSlash(base) || withoutTrailingSlash(main) === withoutTrailingSlash(top)) return undefined
+  return joinPath(main, MEMORY_STATE)
+}
+
 function modSeed($: any, base: string): MemorySeed {
   return async () => {
-    const shared = await gitOutput($, base, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-    const main = shared ? withoutTrailingSlash(shared).replace(/\/[^/]+$/, '') : undefined
-    if (!main || main === withoutTrailingSlash(base)) return undefined
-    const file = joinPath(main, MEMORY_STATE)
-    return (await $.fs.exists(file)) ? await $.fs.read(file) : undefined
+    if (!seedFiles.has(base)) seedFiles.set(base, seedFile($, base))
+    const file = await seedFiles.get(base)
+    try {
+      return file && (await $.fs.exists(file)) ? await $.fs.read(file) : undefined
+    } catch {
+      return undefined
+    }
   }
 }
 

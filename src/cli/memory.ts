@@ -53,9 +53,10 @@ const pending = async (io: Io, opts: Record<string, string>, deps: MemoryDeps): 
     project: await deps.project(),
     retry: "retry" in opts,
   });
-  const work: Pending = off ? { ...found, save: [], remove: [], waiting: 0, more: 0 } : found;
+  const idle = off !== undefined && !found.clearing;
+  const work: Pending = idle ? { ...found, save: [], remove: [], waiting: 0, more: 0 } : found;
   if ("json" in opts) return JSON.stringify({ enabled: !off, ...(off ? { reason: off } : {}), ...work }, null, 1);
-  return off ?? pendingText(work);
+  return idle ? off : pendingText(work);
 };
 
 const settle = async (io: Io, verb: "done" | "skip", marks: string[], deps: MemoryDeps): Promise<Answer> => {

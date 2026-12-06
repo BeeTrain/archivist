@@ -35,7 +35,7 @@ What the lists do not include:
 - deferred entries, that is, those the memory tool could not save or delete. A deferred save returns to the list when the entry changes.
 
 What a memory item looks like:
-- the key `archivist/<project>/<id>`. The project is the `origin` address without the scheme and without `.git`, for example `github.com/beetrain/archivist`, or the value of `memory.project`;
+- the key `archivist/<project>/<id>`, if the memory can store items under keys. The project is the `origin` address without the scheme and without `.git`, for example `github.com/beetrain/archivist`, or the value of `memory.project`;
 - the text: title, the fact itself, the reason and the scope;
 - the last line is the signature `Project: <project> · Archivist <id> · updated <time>`. The agent uses it to find the item and to see which version of the entry is in memory.
 
@@ -150,7 +150,7 @@ In `.archivist/config.json`:
 }
 ```
 
-- **`memory.enabled`**: `false` turns carry-over off in this project for everyone who cloned it. `pending` then answers with the reason and empty lists, and there are no reminder lines. The commands `allow`, `deny`, `none` and `clear` keep working, so that you can answer the question and clean up memory. The default is `true`: the consent protects from carry-over without your knowledge.
+- **`memory.enabled`**: `false` turns carry-over off in this project for everyone who cloned it. `pending` then answers with the reason and empty lists, and after `clear` with the reason and the cleanup list. There are no reminder lines. The commands `allow`, `deny`, `none` and `clear` keep working, so that you can answer the question and clean up memory. The default is `true`: the consent protects from carry-over without your knowledge.
 - **`memory.project`**: the project name in keys and the signature. `auto` takes the `origin` address, and without a remote `local/<folder name>`. Set the name explicitly if the clones have different `origin` addresses.
 - **`enabled: false`** turns Archivist off in the project entirely, together with carry-over to memory.
 

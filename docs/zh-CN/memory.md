@@ -35,7 +35,7 @@ Archivist 自己不会连接记忆系统。项目条目由智能体用连接到�
 - 已推迟的条目，即记忆工具无法保存或删除的条目。被推迟的保存请求会在该条目变化时回到列表中。
 
 记忆项的样子：
-- 键为 `archivist/<project>/<id>`。项目是去掉协议和 `.git` 的 `origin` 地址，例如 `github.com/beetrain/archivist`，或 `memory.project` 的值；
+- 键为 `archivist/<project>/<id>`（如果记忆支持按键保存条目）。项目是去掉协议和 `.git` 的 `origin` 地址，例如 `github.com/beetrain/archivist`，或 `memory.project` 的值；
 - 文本：标题、事实本身、原因和适用范围；
 - 最后一行是署名 `Project: <project> · Archivist <id> · updated <time>`。智能体凭它找到该记忆项，并看出记忆中保存的是条目的哪个版本。
 
@@ -150,7 +150,7 @@ Archivist 1.9.4 及更早版本会自己连接 OpenViking 和 mem0，且只能�
 }
 ```
 
-- **`memory.enabled`**：`false` 会为所有克隆了该项目的人关闭这个项目中的转存。此时 `pending` 返回原因和空列表，也没有提醒行。`allow`、`deny`、`none` 和 `clear` 命令仍然可用，以便回答问题和清理记忆。默认为 `true`：防止在你不知情时转存的是同意。
+- **`memory.enabled`**：`false` 会为所有克隆了该项目的人关闭这个项目中的转存。此时 `pending` 返回原因和空列表，在 `clear` 之后则返回原因和清理列表。没有提醒行。`allow`、`deny`、`none` 和 `clear` 命令仍然可用，以便回答问题和清理记忆。默认为 `true`：防止在你不知情时转存的是同意。
 - **`memory.project`**：键和署名中的项目名称。`auto` 取 `origin` 地址，没有 remote 时取 `local/<folder name>`。如果各个克隆的 `origin` 地址不同，请显式指定名称。
 - **`enabled: false`** 会整体关闭该项目中的 Archivist，包括向记忆的转存。
 

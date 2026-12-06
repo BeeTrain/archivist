@@ -1061,6 +1061,11 @@ var rawPlatforms = (text) => {
     return {};
   }
 };
+var mainCheckout = (worktrees) => {
+  const first = (worktrees ?? "").split(/\r?\n\r?\n/)[0].split(/\r?\n/);
+  const path = first.find((line) => line.startsWith("worktree "))?.slice("worktree ".length);
+  return path && !first.includes("bare") ? path : void 0;
+};
 var stateText = async (io, seed) => await io.read(MEMORY_STATE) ?? await seed?.();
 var platformOf = (io) => io.target ?? "claude";
 var loadMemoryPlatforms = async (io, seed) => Object.fromEntries(Object.entries(rawPlatforms(await stateText(io, seed))).map(([platform, block]) => [platform, readPlatform(block)]));
@@ -1965,20 +1970,33 @@ function showStatus($, text, kind) {
   $.ui.status(text);
 }
 async function gitOutput($, base, args) {
-  const run = await $.process.run(["git", "-C", base, ...args]);
-  return run.exitCode === 0 ? String(run.stdout ?? "").trim() || void 0 : void 0;
+  try {
+    const run = await $.process.run(["git", "-C", base, ...args]);
+    return run.exitCode === 0 ? String(run.stdout ?? "").trim() || void 0 : void 0;
+  } catch {
+    return void 0;
+  }
 }
 async function memoryProject($, base, config) {
   return config.memory.project !== "auto" ? config.memory.project : projectId(await gitOutput($, base, ["remote", "get-url", "origin"]), base);
 }
 var withoutTrailingSlash = (path) => path.replace(/\/+$/, "");
+var seedFiles = /* @__PURE__ */ new Map();
+async function seedFile($, base) {
+  const top = await gitOutput($, base, ["rev-parse", "--show-toplevel"]);
+  const main = mainCheckout(await gitOutput($, base, ["worktree", "list", "--porcelain"]));
+  if (!top || !main || withoutTrailingSlash(top) !== withoutTrailingSlash(base) || withoutTrailingSlash(main) === withoutTrailingSlash(top)) return void 0;
+  return joinPath(main, MEMORY_STATE);
+}
 function modSeed($, base) {
   return async () => {
-    const shared = await gitOutput($, base, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    const main = shared ? withoutTrailingSlash(shared).replace(/\/[^/]+$/, "") : void 0;
-    if (!main || main === withoutTrailingSlash(base)) return void 0;
-    const file = joinPath(main, MEMORY_STATE);
-    return await $.fs.exists(file) ? await $.fs.read(file) : void 0;
+    if (!seedFiles.has(base)) seedFiles.set(base, seedFile($, base));
+    const file = await seedFiles.get(base);
+    try {
+      return file && await $.fs.exists(file) ? await $.fs.read(file) : void 0;
+    } catch {
+      return void 0;
+    }
   };
 }
 async function waitingForMemory($, io, entries) {

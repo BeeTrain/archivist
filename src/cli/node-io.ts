@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { PATHS, targetPaths, withLocalIgnored, type Io, type Target } from "../core/io.js";
-import { MEMORY_STATE, type MemorySeed } from "../core/memory.js";
+import { MEMORY_STATE, mainCheckout, type MemorySeed } from "../core/memory.js";
 
 export const nodeIo = (root: string, target: Target = "claude"): Io => withLocalIgnored({ ...rawNodeIo(root), target });
 
@@ -98,10 +98,18 @@ const gitAnswer = (root: string, args: string[]): string | undefined => {
 
 export const originRemote = (root: string): string | undefined => gitAnswer(root, ["remote", "get-url", "origin"]);
 
+const realDir = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
 export const memorySeed = (root: string): MemorySeed => async () => {
-  const shared = gitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const main = shared ? dirname(shared) : undefined;
-  if (!main || resolve(main) === resolve(root)) return undefined;
+  const top = gitAnswer(root, ["rev-parse", "--show-toplevel"]);
+  const main = mainCheckout(gitAnswer(root, ["worktree", "list", "--porcelain"]));
+  if (!top || !main || realDir(top) !== realDir(root) || realDir(main) === realDir(top)) return undefined;
   return readFile(join(main, MEMORY_STATE), "utf8").catch(() => undefined);
 };
 

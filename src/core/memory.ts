@@ -35,8 +35,10 @@ export const projectId = (remote: string | undefined, root: string): string => {
 
 const TYPE_LABEL: Record<EntryType, string> = { command: "Command", gotcha: "Gotcha", decision: "Decision", procedure: "Procedure" };
 
+const signatureStart = (project: string, id: string): string => `Project: ${project} · Archivist ${id} ·`;
+
 const signatureLine = (e: Entry, project: string): string =>
-  [`Project: ${project}`, `Archivist ${e.id}`, ...(e.adr ? [`ADR-${String(e.adr).padStart(4, "0")}`] : []), `updated ${e.updated}`].join(" · ");
+  `${signatureStart(project, e.id)} ${[...(e.adr ? [`ADR-${String(e.adr).padStart(4, "0")}`] : []), `updated ${e.updated}`].join(" · ")}`;
 
 export const renderItem = (e: Entry, project: string): string => {
   const label = TYPE_LABEL[e.type];
@@ -99,6 +101,12 @@ const rawPlatforms = (text: string | undefined): Record<string, unknown> => {
   }
 };
 
+export const mainCheckout = (worktrees: string | undefined): string | undefined => {
+  const first = (worktrees ?? "").split(/\r?\n\r?\n/)[0]!.split(/\r?\n/);
+  const path = first.find((line) => line.startsWith("worktree "))?.slice("worktree ".length);
+  return path && !first.includes("bare") ? path : undefined;
+};
+
 const stateText = async (io: Io, seed?: MemorySeed): Promise<string | undefined> => (await io.read(MEMORY_STATE)) ?? (await seed?.());
 
 const platformOf = (io: Io): Target => io.target ?? "claude";
@@ -121,6 +129,7 @@ export const memoryKey = (project: string, id: string): string => `archivist/${p
 export interface SaveItem {
   mark: string;
   key: string;
+  signature: string;
   title: string;
   text: string;
 }
@@ -128,6 +137,7 @@ export interface SaveItem {
 export interface RemoveItem {
   mark: string;
   key: string;
+  signature: string;
   title: string;
 }
 
@@ -168,10 +178,10 @@ export const pendingOf = (args: { entries: Map<string, Entry>; stale: Set<string
   const allowed = state.consent === "yes";
   const remove = (allowed || state.clearing ? counted.remove : [])
     .slice(0, limit)
-    .map((id) => ({ mark: `${id}@${REMOVED}`, key: memoryKey(project, id), title: entries.get(id)?.title ?? id }));
+    .map((id) => ({ mark: `${id}@${REMOVED}`, key: memoryKey(project, id), signature: signatureStart(project, id), title: entries.get(id)?.title ?? id }));
   const save = (allowed ? counted.save : [])
     .slice(0, Math.max(0, limit - remove.length))
-    .map((e) => ({ mark: `${e.id}@${e.updated}`, key: memoryKey(project, e.id), title: e.title, text: renderItem(e, project) }));
+    .map((e) => ({ mark: `${e.id}@${e.updated}`, key: memoryKey(project, e.id), signature: signatureStart(project, e.id), title: e.title, text: renderItem(e, project) }));
   const waiting = counted.save.length + counted.remove.length;
   return {
     consent: state.consent,

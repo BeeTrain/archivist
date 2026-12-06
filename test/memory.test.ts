@@ -88,8 +88,10 @@ describe("what waits for memory", () => {
     expect(lists(ledger(gotcha, command), freshMemory())).toMatchObject({ consent: "unasked", save: [], remove: [], waiting: 2, more: 2 });
   });
 
-  it("hands out an entry with its mark, key and text once allowed", () => {
-    expect(lists(ledger(gotcha), yes()).save).toEqual([{ mark: `gk-1@${ts}`, key: `archivist/${project}/gk-1`, title: gotcha.title, text: renderItem(gotcha, project) }]);
+  it("hands out an entry with its mark, key, signature and text once allowed", () => {
+    const [item] = lists(ledger(gotcha), yes()).save;
+    expect(item).toEqual({ mark: `gk-1@${ts}`, key: `archivist/${project}/gk-1`, signature: `Project: ${project} · Archivist gk-1 ·`, title: gotcha.title, text: renderItem(gotcha, project) });
+    expect(item!.text.trimEnd().split("\n").at(-1)!.startsWith(item!.signature)).toBe(true);
   });
 
   it("leaves out what was sent and brings back what changed since", () => {
@@ -97,8 +99,10 @@ describe("what waits for memory", () => {
     expect(lists(ledger({ ...gotcha, updated: later }), yes({ sent: { "gk-1": ts } })).save[0]!.mark).toBe(`gk-1@${later}`);
   });
 
-  it("asks to remove what the ledger retired, by key and title only", () => {
-    expect(lists(ledger(retired), yes({ sent: { "gk-1": ts } })).remove).toEqual([{ mark: "gk-1@removed", key: `archivist/${project}/gk-1`, title: gotcha.title }]);
+  it("asks to remove what the ledger retired, by key, signature and title only", () => {
+    expect(lists(ledger(retired), yes({ sent: { "gk-1": ts } })).remove).toEqual([
+      { mark: "gk-1@removed", key: `archivist/${project}/gk-1`, signature: `Project: ${project} · Archivist gk-1 ·`, title: gotcha.title },
+    ]);
   });
 
   it("leaves alone a sent entry this ledger does not know", () => {
@@ -194,7 +198,9 @@ describe("consent", () => {
   });
 
   it("names an entry this ledger does not know by its id while clearing", () => {
-    expect(lists(ledger(), startClear(yes({ sent: { "other-1": ts } }))).remove).toEqual([{ mark: "other-1@removed", key: `archivist/${project}/other-1`, title: "other-1" }]);
+    expect(lists(ledger(), startClear(yes({ sent: { "other-1": ts } }))).remove).toEqual([
+      { mark: "other-1@removed", key: `archivist/${project}/other-1`, signature: `Project: ${project} · Archivist other-1 ·`, title: "other-1" },
+    ]);
   });
 
   it("stops a clear when the memory is allowed again, and keeps the rest tracked", () => {
