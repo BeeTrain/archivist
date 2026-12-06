@@ -272,7 +272,12 @@ export const memoryReminder = async (io: Io, at: "command" | "start", seed?: Mem
   return reminderLine(consent, waiting, at);
 };
 
-const CONSENT_TEXT: Record<Consent, string> = { unasked: "not asked", yes: "yes", no: "no", none: "no memory connected" };
+const CONSENT_WORDS: Record<Consent, string> = { unasked: "not asked", yes: "yes", no: "no", none: "no memory connected" };
+
+export const consentWord = (consent: Consent): string => CONSENT_WORDS[consent];
+
+export const consentLine = (state: { consent: Consent; memory?: string }): string =>
+  `Consent: ${consentWord(state.consent)}${state.consent === "yes" ? `, memory "${state.memory}"` : ""}`;
 
 const earlierStores = async (io: Io): Promise<string[]> =>
   (await io.list(".archivist/.local")).flatMap((name) => name.match(/^memory-(.+)\.json$/)?.[1] ?? []).sort(inOrder);
@@ -288,7 +293,7 @@ export const memoryStatusText = async (args: { io: Io; project: string; seed?: M
   return [
     off ? `Memory carry-over: off (${off})` : "Memory carry-over: on",
     `Platform: ${platformOf(io)} · keys ${memoryKey(project, "<id>")}`,
-    `Consent: ${CONSENT_TEXT[state.consent]}${state.consent === "yes" ? `, memory "${state.memory}"` : ""}`,
+    consentLine(state),
     `In memory: ${counts.inMemory} · waiting: ${counts.save} · to remove: ${counts.remove} · deferred: ${counts.deferred}`,
     ...(state.clearing ? [`Clearing: ${counts.inMemory} left to remove. Run the Archivist memory skill with clear to continue.`] : []),
     ...(refused && counts.inMemory && !state.clearing ? [`${counts.inMemory} entries stay in "${state.memory ?? "memory"}": the Archivist memory skill with clear removes them.`] : []),

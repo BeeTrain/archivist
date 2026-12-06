@@ -1018,6 +1018,52 @@ var expireProposals = async (io, config, now) => {
   return gone;
 };
 
+// src/core/memory.ts
+var MEMORY_STATE = ".archivist/.local/agent-memory.json";
+var REMOVED = "removed";
+var CONSENTS = ["unasked", "yes", "no", "none"];
+var isRecord = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var versionsOf = (v) => isRecord(v) ? Object.fromEntries(Object.entries(v).filter((pair) => typeof pair[1] === "string")) : {};
+var readPlatform = (raw) => {
+  const block = isRecord(raw) ? raw : {};
+  const memory = typeof block.memory === "string" && block.memory.trim() ? block.memory.trim() : void 0;
+  const said = CONSENTS.find((c) => c === block.consent) ?? "unasked";
+  return {
+    consent: said === "yes" && !memory ? "unasked" : said,
+    ...memory ? { memory } : {},
+    sent: versionsOf(block.sent),
+    deferred: versionsOf(block.deferred),
+    ...block.clearing === true ? { clearing: true } : {}
+  };
+};
+var rawPlatforms = (text) => {
+  try {
+    const file = JSON.parse(text ?? "null");
+    return isRecord(file) && isRecord(file.platforms) ? file.platforms : {};
+  } catch {
+    return {};
+  }
+};
+var stateText = async (io, seed) => await io.read(MEMORY_STATE) ?? await seed?.();
+var loadMemoryPlatforms = async (io, seed) => Object.fromEntries(Object.entries(rawPlatforms(await stateText(io, seed))).map(([platform, block]) => [platform, readPlatform(block)]));
+var inOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+var isSent = (state, id) => Object.hasOwn(state.sent, id);
+var tally = (entries, stale, state, retry = false) => {
+  if (state.clearing) return { save: [], remove: Object.keys(state.sent).sort(inOrder), deferred: 0 };
+  const held = (id, version) => !retry && Object.hasOwn(state.deferred, id) && state.deferred[id] === version;
+  const due = [...entries.values()].filter((e) => e.status === "active" && !stale.has(e.id) && !(isSent(state, e.id) && state.sent[e.id] === e.updated));
+  const gone = Object.keys(state.sent).filter((id) => (entries.get(id)?.status ?? "active") !== "active");
+  const save = due.filter((e) => !held(e.id, e.updated)).sort((a, b) => inOrder(a.updated, b.updated) || inOrder(a.id, b.id));
+  const remove = gone.filter((id) => !held(id, REMOVED)).sort(inOrder);
+  return { save, remove, deferred: due.length + gone.length - save.length - remove.length };
+};
+var memoryCounts = (entries, stale, state) => {
+  const counted = tally(entries, stale, state);
+  return { inMemory: Object.keys(state.sent).length, save: counted.save.length, remove: counted.remove.length, deferred: counted.deferred };
+};
+var CONSENT_WORDS = { unasked: "not asked", yes: "yes", no: "no", none: "no memory connected" };
+var consentWord = (consent) => CONSENT_WORDS[consent];
+
 // src/core/maintenance.ts
 var RECENT = 30;
 var statsText = async (io, entries) => {
@@ -1144,10 +1190,23 @@ var healthText = async (io, entries, config, now, extras = {}) => {
     ...gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : [],
     ...wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []
   ];
+  const memories = Object.entries(await loadMemoryPlatforms(io)).sort(([a], [b]) => a < b ? -1 : 1).map(([platform, state]) => ({ platform, state, counts: memoryCounts(entries, stale, state) }));
+  if (memories.length)
+    lines.push(
+      "",
+      "## Memory",
+      ...memories.map(
+        ({ platform, state, counts }) => `- ${platform}: consent ${state.consent === "yes" ? `yes ("${state.memory}")` : consentWord(state.consent)}, ${counts.inMemory} in memory, ${counts.save} waiting, ${counts.remove} to remove, ${counts.deferred} deferred`
+      )
+    );
   if (warnings.length) lines.push("", "## Lint", ...warnings.slice(0, 10).map((w) => `- ${w.text}`), ...warnings.length > 10 ? [`- and ${warnings.length - 10} more: archivist lint`] : []);
   const todo = [];
   if (human || queue.length >= 5) todo.push(`/archivist:triage: ${queue.length} proposals${human ? `, ${human} of them need your yes or no` : ""}`);
   if (failed || errors) todo.push("/archivist log: some analyses failed; send the log if it keeps happening");
+  const forSkill = memories.reduce((sum, m) => sum + (m.state.consent === "yes" ? m.counts.save : 0), 0);
+  if (forSkill) todo.push(`the Archivist memory skill: ${forSkill} entries wait to reach the agent's memory`);
+  if (!config.rules.files && !memories.some((m) => m.counts.inMemory))
+    todo.push("rule files are off and no agent memory has received the entries: no agent sees them (run the Archivist memory skill, or set rules.files to true)");
   if (stale.size) todo.push(`${stale.size} stale entries: /archivist edit or /archivist deprecate (see ${PATHS.index})`);
   if (neverMet.length >= 3) todo.push(`${neverMet.length} entries never met in a week: archivist gc --days 7 lists them, --apply retires them`);
   if (warnings.some((w) => !w.text.includes("stale") && !w.text.includes("judged wrong"))) todo.push("lint findings above: merge or fix them with /archivist edit or /archivist deprecate");

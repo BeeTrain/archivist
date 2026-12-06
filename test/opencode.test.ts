@@ -181,6 +181,10 @@ describe("OpenCode 2.2.5", () => {
       await expect(runCommand(io, command, "unused")).rejects.toThrow("current project");
   });
 
+  it("lets the agent run the memory command", async () => {
+    await expect(runCommand(memoryIo(), "memory status", "unused")).resolves.toEqual(expect.any(String));
+  });
+
   it("registers the V2 plugin and schedules analysis on the actual execution.succeeded event", async () => {
     const ctx = await setup();
     const hooks = new Map<string, (event: any) => Promise<void>>();
