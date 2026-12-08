@@ -65,7 +65,7 @@ export const setup = async (ctx: Context, packageDirectory = fileURLToPath(new U
   await ctx.tool.transform((editor) => {
     editor.add({
       name: "archivist",
-      description: "Project memory shared across coding agents. Before exploring use recall <query>. Commands: init, status, recall, add --type command|gotcha|decision --title <text> --content <text> [--why <reason>], edit, review [--json], apply <ids>, skip <ids>, render, doctor, analysis status|enable|disable. Quote arguments with spaces. Save only durable facts; decisions need the user's settled choice and its reasons.",
+      description: "Project memory shared across coding agents. Before exploring use recall <query>. Commands: init, status, recall, add --type command|gotcha|decision --title <text> --content <text> [--why <reason>], edit, review [--json], apply <ids>, skip <ids>, render, doctor, analysis status|enable|disable, memory [status|pending --json|done <marks>|skip <marks>|allow --memory <name>|deny|none|clear]. Quote arguments with spaces. Save only durable facts; decisions need the user's settled choice and its reasons.",
       input: { type: "object", properties: { command: { type: "string" } }, required: ["command"], additionalProperties: false },
       options: { codemode: false },
       execute: async (input, context) => {

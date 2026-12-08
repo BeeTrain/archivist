@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { DEFAULT_CONFIG } from "../src/core/config.js";
 import { appendLedger, loadState } from "../src/core/ledger.js";
+import { allowMemory, noMemory, updateMemoryState } from "../src/core/memory.js";
 import { listProposals } from "../src/core/review.js";
 import { renderAll } from "../src/core/render.js";
 import { emptyUsage } from "../src/core/types.js";
@@ -84,6 +85,20 @@ describe("OpenCode 2.2.5", () => {
     expect(await knowledge(io, ["src/db.ts"])).toContain("Use explicit transactions");
     expect(await knowledge(io, ["src/db.ts"])).not.toContain("Unusable old knowledge");
     expect((await knowledge(io, ["src/db.ts"])).length).toBeLessThan(10000);
+  });
+
+  it("ends the injected knowledge with what waits for memory, once the human said yes", async () => {
+    const io = { ...memoryIo(), target: "opencode" as const };
+    const fact = entry({ id: "c", type: "command", title: "Test", content: "npm test" });
+    await appendLedger(io, [{ v: 1, ts: fact.created, op: "add", entry: fact }]);
+    expect(await knowledge(io)).not.toContain("Archivist memory:");
+    await updateMemoryState(io, (state) => allowMemory(state, "openviking", "local/project", "binding"));
+    expect((await knowledge(io)).endsWith("\nArchivist memory: 1 entry is waiting. Run the Archivist memory skill to carry it to the memory connected to this agent.")).toBe(true);
+    await io.write(".archivist/config.json", '{"memory":{"enabled":false}}');
+    expect(await knowledge(io)).not.toContain("Archivist memory:");
+    await io.write(".archivist/config.json", "{}");
+    await updateMemoryState(io, noMemory);
+    expect(await knowledge(io)).not.toContain("Archivist memory:");
   });
 
   it("recovers persisted tasks, deduplicates events and sends every operation to review", async () => {
@@ -181,6 +196,10 @@ describe("OpenCode 2.2.5", () => {
       await expect(runCommand(io, command, "unused")).rejects.toThrow("current project");
   });
 
+  it("lets the agent run the memory command", async () => {
+    await expect(runCommand(memoryIo(), "memory status", "unused")).resolves.toEqual(expect.any(String));
+  });
+
   it("registers the V2 plugin and schedules analysis on the actual execution.succeeded event", async () => {
     const ctx = await setup();
     const hooks = new Map<string, (event: any) => Promise<void>>();
@@ -211,6 +230,7 @@ describe("OpenCode 2.2.5", () => {
     const close = await setupPlugin(fake, resolve("plugin-opencode"));
     try {
       expect(registered.skills?.map((skill) => skill.name)).toContain("archivist-triage");
+      expect(registered.skills?.map((skill) => skill.name)).toContain("archivist-memory");
       expect(subscribed).toContain("session.execution.succeeded");
       const event = { sessionID: "session", system: [], model };
       await hooks.get("session:context")!(event);

@@ -3,7 +3,7 @@
 import type { Config } from "./config.js";
 import { PATHS, type Io } from "./io.js";
 import { activeEntries } from "./ledger.js";
-import { loadMemoryCaches, type MemoryCache } from "./memory.js";
+import { consentWord, loadMemoryPlatforms, memoryCounts } from "./memory.js";
 import { compareText, loadAnalyses, loadBaseline, loadMetrics, summarize } from "./metrics.js";
 import { listProposals, needsHuman } from "./review.js";
 import { adrPath, findStale, groupAreas, renderCore } from "./render.js";
@@ -162,24 +162,9 @@ export const lint = async (io: Io, entries: Map<string, Entry>, config: Config):
 export interface HealthExtras {
   log?: string[];
   spentToday?: number;
-  memoryNote?: string;
-  memoryInUse?: string | null;
 }
 
 const WEEK = 7 * 86_400_000;
-
-const inUse = (m: MemoryCache, store: string | null | undefined): boolean => store === undefined || m.store === store;
-
-const memoryInUseLines = (m: MemoryCache): string[] => [
-  `- ${m.store}, project ${m.project}: ${Object.keys(m.items).length} entries in memory${m.lastSync ? `, last sync ${m.lastSync.slice(0, 16).replace("T", " ")}` : ""}`,
-  ...(m.missing?.length ? [`- ${m.missing.length} gone from memory: not put back until the entry changes`] : []),
-  ...(m.unknown?.length ? [`- ${m.unknown.length} in memory that this ledger does not know: from another branch or clone`] : []),
-  ...(m.listCut ? ["- memory listed as many items as it gives at once: the counts above may be short"] : []),
-  ...(m.paused ? [`- paused until the next session or /archivist memory sync: ${m.paused}`] : m.lastError ? [`- last error: ${m.lastError}`] : []),
-];
-
-export const memoryLines = (memories: MemoryCache[], store?: string | null): string[] =>
-  memories.flatMap((m) => (inUse(m, store) ? memoryInUseLines(m) : [`- ${m.store}, project ${m.project}: ${Object.keys(m.items).length} entries sent earlier; not in use now, so not synced`]));
 
 /**
  * One look at how Archivist is doing in this project: the knowledge base, the last week of analyses, which
@@ -239,16 +224,27 @@ export const healthText = async (io: Io, entries: Map<string, Entry>, config: Co
     ...(gap ? [`- ${unmet.length} entries older than a week never met here, which proves little: ${gap}`] : []),
     ...(wrong.length ? [`- judged wrong more often than helpful: ${wrong.map((e) => `\`${e.id}\``).join(", ")}`] : []),
   ];
-  const memories = await loadMemoryCaches(io);
-  if (memories.length || extras.memoryNote) lines.push("", "## Memory", ...(extras.memoryNote ? [`- ${extras.memoryNote}`] : []), ...memoryLines(memories, extras.memoryInUse));
+  const memories = Object.entries(await loadMemoryPlatforms(io))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([platform, state]) => ({ platform, state, counts: memoryCounts(entries, stale, state) }));
+  if (memories.length)
+    lines.push(
+      "",
+      "## Memory",
+      ...memories.map(
+        ({ platform, state, counts }) =>
+          `- ${platform}: consent ${state.consent === "yes" ? `yes ("${state.memory}")` : consentWord(state.consent)}, ${counts.inMemory} in memory, ${counts.save} waiting, ${counts.remove} to remove, ${counts.deferred} deferred`,
+      ),
+    );
   if (warnings.length) lines.push("", "## Lint", ...warnings.slice(0, 10).map((w) => `- ${w.text}`), ...(warnings.length > 10 ? [`- and ${warnings.length - 10} more: archivist lint`] : []));
 
   const todo: string[] = [];
   if (human || queue.length >= 5) todo.push(`/archivist:triage: ${queue.length} proposals${human ? `, ${human} of them need your yes or no` : ""}`);
   if (failed || errors) todo.push("/archivist log: some analyses failed; send the log if it keeps happening");
-  if (memories.some((m) => m.lastError && inUse(m, extras.memoryInUse))) todo.push("/archivist memory sync: the last sync to memory failed, /archivist memory shows why");
-  if (!config.rules.files && !memories.some((m) => Object.keys(m.items).length))
-    todo.push("rule files are off and no memory has received the entries: no agent sees them (connect a memory plugin, or set rules.files to true)");
+  const forSkill = memories.reduce((sum, m) => sum + (m.state.consent === "yes" ? m.counts.save : 0), 0);
+  if (forSkill) todo.push(`the Archivist memory skill: ${forSkill} entries wait to reach the agent's memory`);
+  if (!config.rules.files && !memories.some((m) => m.counts.inMemory))
+    todo.push("rule files are off and no agent memory has received the entries: no agent sees them (run the Archivist memory skill, or set rules.files to true)");
   if (stale.size) todo.push(`${stale.size} stale entries: /archivist edit or /archivist deprecate (see ${PATHS.index})`);
   if (neverMet.length >= 3) todo.push(`${neverMet.length} entries never met in a week: archivist gc --days 7 lists them, --apply retires them`);
   if (warnings.some((w) => !w.text.includes("stale") && !w.text.includes("judged wrong"))) todo.push("lint findings above: merge or fix them with /archivist edit or /archivist deprecate");

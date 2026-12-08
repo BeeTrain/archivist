@@ -40,6 +40,7 @@ codex plugin add archivist-codex@archivist
 
 - Hooks：`SessionStart`、`UserPromptSubmit`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd`。
 - 在 `SessionStart` 时，插件会重建视图，并把简短的 core 上下文传给智能体。
+- 如果你已同意把知识保存到智能体的记忆中，并且有条目等待转存，`SessionStart` 会在 core 之后加一行 `Archivist memory: …`，见[外部记忆](memory.md)。
 - 绑定到路径的条目可以通过 `recall` 技能获取。它们的 glob frontmatter 作为元数据保存，而 Codex 没有按 glob 自动加载的机制。
 - Codex 的视图位于 `.archivist/codex/rules/`，流程位于 `.agents/skills/archivist-*/`。该目录与 Antigravity 共用。Claude Code 的视图由其适配器更新，Codex 不会删除它们。
 - 未启用分析时，hooks 只保存事件元数据。启用分析后，还会保存有限的摘要：请求、最终回复、工具目标和简短的错误信息。不会读取 Codex 的对话记录。
@@ -57,10 +58,11 @@ codex plugin add archivist-codex@archivist
 |---|---|
 | `setup` | 准备项目并运行诊断 |
 | `panel` | 实时面板，包含条目、搜索、审核队列和分析状态 |
-| `recall` | 在探索项目之前查找知识 |
+| `recall` | 在探索项目之前查找知识，使用本地账本 |
 | `remember` | 保存命令或陷阱 |
 | `decide` | 以 ADR 形式记录决策 |
 | `triage` | 检查并处理提议；决策和删除需与用户确认 |
+| `memory` | 把条目转存到连接在智能体上的记忆中；`retry` 处理已推迟的条目，`clear` 移除已保存的内容 |
 | `collection` | 检查事件采集和分析，保存当前聊天中的知识 |
 
 Codex 聊天中不会注册 `/archivist …` 命令：对知识库的操作通过技能和 CLI 完成。Codex 包有自己的命令：
@@ -161,7 +163,7 @@ node /absolute/path/to/plugin-codex/bin/archivist analysis status
 | `codex.timeoutSeconds` | `120` | 等待 CLI 响应的超时时间 |
 | `codex.maxCallsPerDay` | `20` | 每天最多尝试分析的次数，包括重试 |
 
-Codex 始终基于摘要进行分析，并把结果送交审核。配置项 `analyzer.reflect`、`analyzer.curateModel`、`apply.auto*` 和 `review.promoteOnRepeat` 不影响分析。在这里，`apply.auto*` 只作用于 `init` 记录的命令。Claude Code 的额度窗口、外部记忆和报告相关参数不适用于 Codex。
+Codex 始终基于摘要进行分析，并把结果送交审核。配置项 `analyzer.reflect`、`analyzer.curateModel`、`apply.auto*` 和 `review.promoteOnRepeat` 不影响分析。在这里，`apply.auto*` 只作用于 `init` 记录的命令。Claude Code 的额度窗口和报告相关参数不适用于 Codex。
 
 空闲时长通过 `analyzer.idleSeconds` 设置，每日 token 预算通过 `analyzer.maxTokensPerDay` 设置。预算的计算方式见[设置](configuration.md#分析预算)页面。
 
@@ -184,7 +186,7 @@ Codex 始终基于摘要进行分析，并把结果送交审核。配置项 `ana
 
 - 包校验器检查结构和路径，但不能代替 Codex 客户端实际加载插件。已安装版本的实际安装情况和真实 payload 需要在接入时检查。
 - 不同客户端的 payload 格式可能不同。摘要是否完整取决于 hooks 传入的字段。子智能体的工作结果和嵌套工具调用的内容不会自动还原。
-- Codex 中没有会话 baseline 对比，也没有外部记忆同步。
+- Codex 中没有会话 baseline 对比。
 - 面板只显示数据，提议需要通过 `triage` 处理。
 
 ## 卸载

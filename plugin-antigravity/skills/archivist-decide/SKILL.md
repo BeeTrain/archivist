@@ -16,3 +16,5 @@ node "<plugin-root>/bin/archivist" add \
 ```
 
 `--why` is mandatory for decisions.
+
+Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `archivist-memory` skill before you finish.

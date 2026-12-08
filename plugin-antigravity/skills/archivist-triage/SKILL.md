@@ -22,3 +22,5 @@ If empty, say so in one line and stop.
    - Ask the user about the remaining items in one short message in plain words (no raw IDs), then apply or skip according to their reply.
 
 4. Summarize what was applied, skipped, and what remains (or remind them they can also review proposals visually in the **Archivist** UI panel via `archivist_panel` or the side pane).
+
+5. Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `archivist-memory` skill before you finish.

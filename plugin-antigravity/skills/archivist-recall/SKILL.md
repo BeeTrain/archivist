@@ -10,3 +10,5 @@ node "<plugin-root>/bin/archivist" recall <keywords>
 ```
 
 Use the matching entries to guide your work. If an entry turns out to be outdated or wrong, tell the user and offer to update or deprecate it with `edit` / `deprecate`.
+
+Use the local Archivist journal for this lookup.

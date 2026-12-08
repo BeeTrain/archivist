@@ -7,7 +7,7 @@ import { withLock } from "../../core/lock.js";
 import { analysisStatus } from "./queue.js";
 
 const exec = promisify(execFile);
-const ALLOWED = new Set(["init", "status", "report", "review", "apply", "skip", "add", "edit", "deprecate", "recall", "stats", "health", "gc", "lint", "render", "doctor", "help"]);
+const ALLOWED = new Set(["init", "status", "report", "review", "apply", "skip", "add", "edit", "deprecate", "recall", "memory", "stats", "health", "gc", "lint", "render", "doctor", "help"]);
 
 export const analysisCommand = async (io: Io, action = "status"): Promise<string> => {
   if (action === "enable" || action === "disable") {

@@ -29,7 +29,7 @@ git clone https://github.com/BeeTrain/archivist.git
 }
 ```
 
-在 OpenCode 中打开项目，调用 `/archivist init`，然后调用 `/archivist analysis status`。插件会添加 `archivist` 工具以及 `archivist-recall`、`archivist-remember`、`archivist-decide`、`archivist-triage` 技能。
+在 OpenCode 中打开项目，调用 `/archivist init`，然后调用 `/archivist analysis status`。插件会添加 `archivist` 工具以及 `archivist-recall`、`archivist-remember`、`archivist-decide`、`archivist-triage`、`archivist-memory` 技能。
 
 ### 用于所有项目
 
@@ -62,6 +62,7 @@ Desktop 从其后台服务器的插件中加载界面部分。如果只在项目
 ## OpenCode 中的工作方式
 
 - 每次请求模型之前，会注入 core，以及一组为任务已读取或修改过的文件挑选、总量受限的规则。
+- 如果你已同意把知识保存到智能体的记忆中，并且有条目等待转存，还会一并加入一行 `Archivist memory: …`，见[外部记忆](memory.md)。
 - 插件采集清理后的请求、回复文本、工具目标、简短的错误信息和指标。不采集已读取文件的内容、补丁和模型的推理过程。
 - 采集仅限于当前目录的主会话。子智能体和其他项目的会话不会混入。
 - 规则写入 `.archivist/opencode/rules/`，流程写入 `.opencode/skills/`。不会修改 Claude Code 和 Codex 的文件。
@@ -75,6 +76,7 @@ Desktop 从其后台服务器的插件中加载界面部分。如果只在项目
 | `/archivist` / `/archivist status` | 条目数量和待审核的提议数量 |
 | `/archivist init` | 准备项目，并记录清单文件中的命令 |
 | `/archivist recall <words>` | 按主题查找知识 |
+| `/archivist memory [status\|pending\|done\|skip\|allow\|deny\|none\|clear]` | 记录条目转存到智能体的记忆的进度，见[外部记忆](memory.md#命令) |
 | `/archivist review [--json]` | 显示审核队列；`--json` 返回稳定的 id，便于智能体处理 |
 | `/archivist apply <n\|id\|1,3\|all>` / `/archivist skip <n\|id\|1,3\|all>` | 接受或拒绝提议 |
 | `/archivist add …` / `/archivist edit <id> …` / `/archivist deprecate <id> --reason …` | 记录、修改或弃用知识；参数与[通用 CLI](cli.md) 中相同 |
@@ -88,19 +90,20 @@ Desktop 从其后台服务器的插件中加载界面部分。如果只在项目
 这些命令的工作方式：
 - `/archivist …` 的结果会加入会话队列，不会触发模型运行，智能体在下次继续时才会收到它。如果智能体需要立即拿到结果，请使用 `archivist` 工具。
 - `/archivist` 只在接入了插件的项目的主会话中可用。
-- 通过 `/archivist` 无法使用 `panel`、`baseline`、`uninstall`、`memory` 和 `log`，也无法使用 `--root` 和 `--target` 选项：
+- 通过 `/archivist` 无法使用 `panel`、`baseline`、`uninstall` 和 `log`，也无法使用 `--root` 和 `--target` 选项：
   - Web 面板 `panel` 和卸载命令 `uninstall` 需要在终端中通过 `node <plugin-root>/bin/archivist` 运行，其中 `<plugin-root>` 是 `plugin-opencode/` 的路径；
-  - `memory` 和 `log` 尚未移植；
+  - `log` 尚未移植；
   - OpenCode 未实现 `baseline`。
 
 让智能体按名称调用技能：
 
 | 技能 | 作用 |
 |---|---|
-| `archivist-recall` | 在探索项目之前查找知识 |
+| `archivist-recall` | 在探索项目之前查找知识，使用本地账本 |
 | `archivist-remember` | 保存准确的命令或不明显的陷阱 |
 | `archivist-decide` | 以 ADR 形式记录已商定的决策及其原因 |
 | `archivist-triage` | 对照代码检查技术性提议；决策和删除需与用户确认 |
+| `archivist-memory` | 把条目转存到连接在智能体上的记忆中；`retry` 处理已推迟的条目，`clear` 移除已保存的内容 |
 
 ## 界面
 
@@ -163,7 +166,7 @@ OpenCode 基于摘要进行分析，并把所有变更送交审核。配置项 `
 
 2.2.5 的生成 API 只返回文本，因此 token 消耗按请求和回复的长度估算。适配器拿不到准确的 token 数和金额。预算的计算方式见[设置](configuration.md#分析预算)页面。
 
-Claude Code 的外部记忆、额度窗口和报告相关参数不适用于 OpenCode。
+Claude Code 的额度窗口和报告相关参数不适用于 OpenCode。`memory.*` 配置项在所有平台上都生效，见[外部记忆](memory.md#项目设置)。
 
 ## 存储的内容与发送给模型的内容
 
@@ -175,7 +178,7 @@ Claude Code 的外部记忆、额度窗口和报告相关参数不适用于 Open
 
 - OpenCode 的 GUI API 尚属实验性质，验证针对的是 2.2.5 版本。
 - token 消耗是按文本长度估算的，只有调用次数受到硬性限制。
-- 没有 `memory`、`log` 和 `baseline` 命令，不同步外部记忆，也没有与 baseline 的对比。
+- 没有 `log` 和 `baseline` 命令，也没有与 baseline 的对比。
 
 ## 卸载
 

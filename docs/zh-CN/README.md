@@ -38,7 +38,7 @@ Claude Code 页面还有“指标与诊断”和“外部记忆”两个章节�
 
 ## 专题
 
-- [外部记忆](memory.md)：OpenViking 和 mem0（仅限 Claude Code），以及供记忆插件作者参考的记忆项格式。
+- [外部记忆](memory.md)：智能体如何把条目转存到连接在它上面的记忆中、同意，以及 `archivist memory` 命令。
 - [隐私与成本](privacy.md)：本机存储什么、发送给模型什么，以及花费多少。
 
 ## 开发

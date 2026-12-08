@@ -23,4 +23,6 @@ Only decisions about this project. A choice about the user's machine or accounts
 
 4. Tell the user in one line which ADR was written (`.archivist/decisions/ADR-…`). If the decision replaces an earlier one, say which, so it can be marked superseded.
 
+5. Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `memory` skill before you finish.
+
 Resolve the installed plugin root from this skill’s location (two directories above its folder). Use that absolute path if PLUGIN_ROOT is not present in the shell. Do not guess the cache path.

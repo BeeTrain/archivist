@@ -38,7 +38,7 @@ The Claude Code page also has the sections "Metrics and diagnostics" and "Extern
 
 ## Topics
 
-- [External memory](memory.md) — OpenViking and mem0 (Claude Code only) and the item format for memory plugin authors.
+- [External memory](memory.md) — how the agent carries entries to the memory connected to it, consent and the `archivist memory` commands.
 - [Privacy and cost](privacy.md) — what is stored on the machine, what goes to the model and what it costs.
 
 ## Development

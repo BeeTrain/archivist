@@ -10,5 +10,5 @@ export type StatusKind = "counts" | "result" | "event";
 /** At a turn's end or when an app attaches: recount, unless an event has to stay on screen. */
 export const shouldRecount = (kind: StatusKind | undefined): boolean => kind !== "event";
 
-export const countsText = (entries: number, queued: number): string | undefined =>
-  entries || queued ? `📚 ${entries} entries${queued ? ` · ${queued} to review` : ""}` : undefined;
+export const countsText = (entries: number, queued: number, forMemory = 0): string | undefined =>
+  entries || queued || forMemory ? `📚 ${entries} entries${queued ? ` · ${queued} to review` : ""}${forMemory ? ` · ${forMemory} for memory` : ""}` : undefined;

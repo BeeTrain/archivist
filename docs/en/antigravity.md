@@ -36,6 +36,7 @@ To update, pull the new version into the clone (`git pull`). The symlink points 
 
 - Hooks: `SessionStart` (15 s timeout), `PreInvocation` (10 s), `PostToolUse` (10 s) and `Stop` (15 s). All of them run `bin/run-hook.sh`.
 - If the ledger has entries, `SessionStart` rebuilds `.archivist/antigravity/rules/` and injects `core.md` into the session through `injectSteps`.
+- If you allowed saving knowledge to the agent's memory and something is waiting to be carried, `SessionStart` adds one line `Archivist memory: …` after `core.md`; see [External memory](memory.md).
 - Entries tied to paths are available through the `archivist-recall` skill: there is no automatic loading by glob.
 - `PreInvocation`, `PostToolUse` and `Stop` collect sanitized metadata into `.archivist/.local/antigravity/`. With analysis on, the task digest is written there too. At `Stop`, only a short fragment of the agent's last reply is taken from the end of the transcript.
 - Every hook event registers the project in the panel's list. The list is kept in `~/.gemini/antigravity/archivist-state.json`; the path can be changed with the `ARCHIVIST_ANTIGRAVITY_STATE` variable.
@@ -52,10 +53,11 @@ Ask the agent to invoke a skill by name:
 |---|---|
 | `archivist-setup` | project preparation, recording commands, `doctor` and registering the project for the panel |
 | `archivist-panel` | opens the live panel in the right auxiliary pane of Antigravity |
-| `archivist-recall` | search for knowledge before exploring the project |
+| `archivist-recall` | search for knowledge before exploring the project using the local ledger |
 | `archivist-remember` | save an exact command or a non-obvious gotcha |
 | `archivist-decide` | record an agreed decision as an ADR |
 | `archivist-triage` | check and process proposals; get the user's approval for decisions and removals |
+| `archivist-memory` | carry entries to the memory connected to the agent; `retry` takes the deferred ones, `clear` removes what was saved |
 | `archivist-collection` | check hook delivery and the background analysis state |
 
 The Antigravity package has its own commands. Only the CLI of this package understands `collection`, `analysis` and `register`; `plugin/bin/archivist --target antigravity` does not. `panel` is also in the shared CLI, but the package CLI registers the project as well:
@@ -142,7 +144,7 @@ If `agy` requires a sign-in, analysis reports it. Sign in to `agy` and run analy
 
 Antigravity always analyzes the digest and sends all changes to review. The `analyzer.reflect`, `analyzer.curateModel`, `apply.auto*` and `review.promoteOnRepeat` keys do not affect analysis. Here `apply.auto*` applies only to the commands that project initialization records. The pause is set with `analyzer.idleSeconds`, and the daily token budget with `analyzer.maxTokensPerDay`. How the budget is counted is described on the [Settings](configuration.md#analysis-budget) page.
 
-Claude Code's settings for external memory, rate-limit windows and reports do not apply to Antigravity.
+Claude Code's settings for rate-limit windows and reports do not apply to Antigravity. The `memory.*` keys work on all platforms; see [External memory](memory.md#project-settings).
 
 ## What is stored and what goes to the model
 
@@ -155,7 +157,7 @@ Claude Code's settings for external memory, rate-limit windows and reports do no
 
 - macOS and Linux only. Some of the built-in lookup paths for `node` and `agy` exist only on macOS. If `agy` is not found on Linux, set its path in `antigravity.cliPath`.
 - Entries tied to paths are not loaded automatically: the agent finds them through `archivist-recall`.
-- There is no session comparison with the baseline and no external memory sync.
+- There is no session comparison with the baseline.
 
 ## Uninstall
 

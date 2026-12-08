@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { appendLedger } from "../src/core/ledger.js";
-import { clearMemory, loadMemoryCache, memoryCachePath, memoryOutcomeText, memoryPaused, MemoryRefused, MemoryRejected, memoryUpToDate, projectId, readSignature, reconcile, renderItem, syncMemory, type MemoryCache } from "../src/core/memory.js";
+import {
+  MEMORY_STATE,
+  allowMemory,
+  denyMemory,
+  freshMemory,
+  loadMemoryPlatforms,
+  loadMemoryState,
+  memoryReminder,
+  memoryStatusText,
+  noMemory,
+  pendingOf,
+  projectId,
+  reminderLine,
+  renderItem,
+  settleMarks,
+  startClear,
+  updateMemoryState,
+  type PlatformMemory,
+} from "../src/core/memory.js";
 import type { Entry } from "../src/core/types.js";
-import { entry, fakeMemoryStore, memoryIo } from "./helpers.js";
+import { entry, memoryIo } from "./helpers.js";
 
 const project = "github.com/beetrain/archivist";
 const ts = "2026-10-23T10:00:00.000Z";
@@ -18,10 +36,16 @@ const gotcha = entry({
   created: ts,
   updated: ts,
 });
-const command = entry({ id: "cmd-1", type: "command", title: "Full check", content: "`npm run check` runs types, tests and the build", created: ts, updated: ts });
-
+const command = entry({ id: "cmd-1", type: "command", title: "Full check", content: "`npm run check`", created: ts, updated: ts });
+const retired: Entry = { ...gotcha, status: "deprecated" };
 const ledger = (...entries: Entry[]) => new Map(entries.map((e) => [e.id, e]));
-const emptyCache = (): MemoryCache => ({ store: "fake", project, items: {} });
+const yes = (over: Partial<PlatformMemory> = {}): PlatformMemory => ({ ...freshMemory(), consent: "yes", memory: "openviking", ...over });
+const lists = (entries: Map<string, Entry>, state: PlatformMemory, extra: { stale?: Set<string>; retry?: boolean } = {}) =>
+  pendingOf({ entries, stale: extra.stale ?? new Set(), state, project, memory: state.memory, retry: extra.retry });
+const settle = (state: PlatformMemory, entries: Map<string, Entry>, verb: "done" | "skip", ...marks: string[]) => {
+  const issued = Object.fromEntries(marks.map((mark) => [mark, mark.includes("@removed@") ? { versions: [state.sent[mark.split("@")[0]!] ?? ts] } : "pending" as const]));
+  return settleMarks({ state: { ...state, issued: { ...state.issued, ...issued } }, entries, marks, verb });
+};
 
 describe("projectId", () => {
   it.each([
@@ -60,397 +84,230 @@ describe("an item in memory", () => {
     expect(renderItem(procedure, project)).toContain("Procedure:\n1. npm run check\n2. npm version minor\n");
     expect(renderItem(decision, project)).toContain("Project: github.com/beetrain/archivist · Archivist dec-1 · ADR-0007 · updated 2026-10-23T10:00:00.000Z");
   });
+});
 
-  it("reads the signature back, and finds none in text Archivist did not write", () => {
-    expect(readSignature(renderItem(gotcha, project))).toEqual({ project, id: "gk-1", updated: ts });
-    expect(readSignature("# Notes\n\nSomething a person wrote\n")).toBeUndefined();
+describe("what waits for memory", () => {
+  it("hands out a count and no text before consent", () => {
+    expect(lists(ledger(gotcha, command), freshMemory())).toMatchObject({ consent: "unasked", save: [], remove: [], waiting: 2, more: 2 });
+  });
+
+  it("hands out an entry with its mark, key, signature and text once allowed", () => {
+    const [item] = lists(ledger(gotcha), yes()).save;
+    expect(item).toEqual({ mark: `gk-1@${ts}@legacy.0`, key: `archivist/${project}/gk-1`, signature: `Project: ${project} · Archivist gk-1 ·`, title: gotcha.title, text: renderItem(gotcha, project) });
+    expect(item!.text.trimEnd().split("\n").at(-1)!.startsWith(item!.signature)).toBe(true);
+  });
+
+  it("leaves out what was sent and brings back what changed since", () => {
+    expect(lists(ledger(gotcha), yes({ sent: { "gk-1": ts } })).waiting).toBe(0);
+    expect(lists(ledger({ ...gotcha, updated: later }), yes({ sent: { "gk-1": ts } })).save[0]!.mark).toBe(`gk-1@${later}@legacy.0`);
+  });
+
+  it("asks to remove what the ledger retired by key and signature", () => {
+    expect(lists(ledger(retired), yes({ sent: { "gk-1": ts } })).remove).toEqual([
+      { mark: "gk-1@removed@legacy.0", key: `archivist/${project}/gk-1`, signature: `Project: ${project} · Archivist gk-1 ·`, versions: [ts] },
+    ]);
+  });
+
+  it("leaves alone a sent entry this ledger does not know", () => {
+    expect(lists(ledger(command), yes({ sent: { "other-1": ts, "cmd-1": ts } }))).toMatchObject({ remove: [], waiting: 0 });
+  });
+
+  it("skips an entry whose evidence is gone", () => {
+    expect(lists(ledger(gotcha, command), yes(), { stale: new Set(["gk-1"]) }).save.map((s) => s.mark)).toEqual([`cmd-1@${ts}@legacy.0`]);
+  });
+
+  it("cuts a batch at twenty, removals first", () => {
+    const many = Array.from({ length: 25 }, (_, i) => entry({ id: `cmd-${i}`, type: "command", title: `C${i}`, content: "`x`", created: ts, updated: ts }));
+    const r = lists(ledger(retired, ...many), yes({ sent: { "gk-1": ts } }));
+    expect([r.remove.length, r.save.length, r.waiting, r.more]).toEqual([1, 19, 26, 6]);
+  });
+
+  it("keeps a deferred entry out until it changes or a retry asks", () => {
+    const state = yes({ deferred: { "gk-1": ts } });
+    expect(lists(ledger(gotcha), state)).toMatchObject({ save: [], waiting: 0, deferred: 1 });
+    expect(lists(ledger(gotcha), state, { retry: true }).save).toHaveLength(1);
+    expect(lists(ledger({ ...gotcha, updated: later }), state).save).toHaveLength(1);
   });
 });
 
-describe("reconcile", () => {
-  const sync = (store: ReturnType<typeof fakeMemoryStore>, entries: Map<string, Entry>, cache = emptyCache(), stale = new Set<string>(), verify = false) =>
-    reconcile({ store: store.store, entries, stale, cache, verify });
-
-  it("writes active entries the first time and remembers what it sent", async () => {
-    const fake = fakeMemoryStore(project);
-    const { cache, outcome } = await sync(fake, ledger(gotcha, command));
-    expect(outcome.written.sort()).toEqual(["cmd-1", "gk-1"]);
-    expect(fake.items.get(fake.refOf("gk-1"))).toBe(renderItem(gotcha, project));
-    expect(cache.items["gk-1"]).toEqual({ ref: fake.refOf("gk-1"), text: renderItem(gotcha, project), updated: ts });
+describe("marks", () => {
+  it("records a save and a removal that were done", () => {
+    const r = settle(yes({ sent: { "gk-1": ts } }), ledger(retired, command), "done", "gk-1@removed@legacy.0", `cmd-1@${ts}@legacy.0`);
+    expect(r.state.sent).toEqual({ "cmd-1": ts });
+    expect(r.rejected).toEqual([]);
   });
 
-  it("sends nothing when nothing changed since the last sync", async () => {
-    const fake = fakeMemoryStore(project);
-    const first = await sync(fake, ledger(gotcha, command));
-    fake.calls.length = 0;
-    const second = await sync(fake, ledger(gotcha, command), first.cache);
-    expect(fake.calls).toEqual([]);
-    expect(second.outcome.written).toEqual([]);
+  it("keeps an older saved version tracked and queues its replacement", () => {
+    const entries = ledger({ ...gotcha, updated: later });
+    const r = settle(yes({ sent: { "gk-1": later } }), entries, "done", `gk-1@${ts}@legacy.0`);
+    expect(r).toMatchObject({ accepted: [], rejected: [{ mark: `gk-1@${ts}@legacy.0`, reason: "changed since it was handed out" }] });
+    expect(r.state.sent).toEqual({});
+    expect(r.state.uncertain?.["gk-1"]).toEqual([later, ts]);
+    expect(lists(entries, r.state).save[0]!.mark).toBe(`gk-1@${later}@legacy.0`);
   });
 
-  it("rewrites an item when its entry changed", async () => {
-    const fake = fakeMemoryStore(project);
-    const first = await sync(fake, ledger(gotcha));
-    const changed = { ...gotcha, content: "Typecheck mod code with `npm run typecheck`", updated: later };
-    const { outcome } = await sync(fake, ledger(changed), first.cache);
-    expect(outcome.written).toEqual(["gk-1"]);
-    expect(fake.items.get(fake.refOf("gk-1"))).toContain("Gotcha: Typecheck mod code with `npm run typecheck`");
+  it("defers what the memory tool cannot do", () => {
+    const r = settle(yes({ sent: { "gk-1": ts } }), ledger(retired, command), "skip", "gk-1@removed@legacy.0", `cmd-1@${ts}@legacy.0`);
+    expect(r.state.sent).toEqual({ "gk-1": ts });
+    expect(r.state.deferred).toEqual({ "gk-1": "removed", "cmd-1": ts });
   });
 
-  it("removes the item of an entry the ledger retired", async () => {
-    const fake = fakeMemoryStore(project);
-    const first = await sync(fake, ledger(gotcha, command));
-    const retired: Entry = { ...gotcha, status: "deprecated", updated: later };
-    const { cache, outcome } = await sync(fake, ledger(retired, command), first.cache);
-    expect(outcome.removed).toEqual(["gk-1"]);
-    expect(fake.items.has(fake.refOf("gk-1"))).toBe(false);
-    expect(cache.items["gk-1"]).toBeUndefined();
+  it("judges every mark on its own", () => {
+    const r = settle(yes(), ledger(gotcha), "done", "nonsense", "ghost-9@removed@legacy.0", `gk-1@${ts}@legacy.0`, `gk-1@${ts}@legacy.0`);
+    expect(r.accepted).toEqual([`gk-1@${ts}@legacy.0`]);
+    expect(r.rejected.map((x) => x.reason)).toEqual(["not a mark from archivist memory pending", "not waiting for removal", "mark was not issued or has already been settled"]);
+    expect(r.state.sent).toEqual({ "gk-1": ts });
   });
 
-  it("removes a retired entry's item that another copy wrote, once it checks memory", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) });
-    const retired: Entry = { ...gotcha, status: "deprecated", updated: later };
-    const { outcome } = await sync(fake, ledger(retired), emptyCache(), new Set(), true);
-    expect(outcome.removed).toEqual(["gk-1"]);
-    expect(fake.items.size).toBe(0);
+  it("takes no save mark before consent", () => {
+    expect(settle(freshMemory(), ledger(gotcha), "done", `gk-1@${ts}@legacy.0`).rejected[0]!.reason).toBe("memory is not allowed here");
   });
 
-  it("neither writes nor removes an entry whose evidence is gone", async () => {
-    const fake = fakeMemoryStore(project);
-    const first = await sync(fake, ledger(gotcha));
-    const changed = { ...gotcha, content: "Something new", updated: later };
-    const fresh = entry({ id: "gk-2", type: "gotcha", title: "Another", content: "Another fact", created: ts, updated: ts });
-    const { outcome } = await sync(fake, ledger(changed, fresh), first.cache, new Set(["gk-1", "gk-2"]), true);
-    expect(outcome.written).toEqual([]);
-    expect(outcome.removed).toEqual([]);
-    expect(fake.items.get(fake.refOf("gk-1"))).toBe(renderItem(gotcha, project));
-    expect(fake.items.has(fake.refOf("gk-2"))).toBe(false);
+  it("does not remove a sent entry that is still in force", () => {
+    const r = settle(yes({ sent: { "gk-1": ts, "other-1": ts } }), ledger(gotcha), "done", "gk-1@removed@legacy.0", "other-1@removed@legacy.0");
+    expect(r.rejected.map((x) => x.reason)).toEqual(["not waiting for removal", "not waiting for removal"]);
+    expect(r.state.sent).toEqual({ "gk-1": ts, "other-1": ts });
   });
 
-  it("never overwrites a newer version that another copy wrote", async () => {
-    const newer = renderItem({ ...gotcha, content: "Written by a copy that is ahead", updated: later }, project);
-    const fake = fakeMemoryStore(project, { "gk-1": newer });
-    const { cache, outcome } = await sync(fake, ledger(gotcha));
-    expect(outcome.newer).toEqual(["gk-1"]);
-    expect(fake.items.get(fake.refOf("gk-1"))).toBe(newer);
-    expect(cache.items["gk-1"]).toBeUndefined();
-  });
-
-  it("takes over an identical item another copy wrote without writing it again", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) });
-    const { cache, outcome } = await sync(fake, ledger(gotcha));
-    expect(outcome.adopted).toEqual(["gk-1"]);
-    expect(fake.calls).not.toContain("put gk-1");
-    expect(cache.items["gk-1"]?.ref).toBe(fake.refOf("gk-1"));
-  });
-
-  it("takes over an identical item even when memory gives it back without the final newline", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project).trimEnd() });
-    const { outcome } = await sync(fake, ledger(gotcha));
-    expect(outcome.adopted).toEqual(["gk-1"]);
-    expect(fake.calls).not.toContain("put gk-1");
-  });
-
-  it("does not bring back an item that vanished from memory", async () => {
-    const fake = fakeMemoryStore(project);
-    const first = await sync(fake, ledger(gotcha));
-    fake.items.clear();
-    const { outcome } = await sync(fake, ledger(gotcha), first.cache, new Set(), true);
-    expect(outcome.missing).toEqual(["gk-1"]);
-    expect(fake.items.size).toBe(0);
-  });
-
-  it("reports items its ledger does not know and leaves them", async () => {
-    const theirs = renderItem(entry({ id: "gk-x", type: "gotcha", title: "From another branch", content: "Only there", created: ts, updated: ts }), project);
-    const fake = fakeMemoryStore(project, { "gk-x": theirs });
-    const { outcome } = await sync(fake, ledger(gotcha), emptyCache(), new Set(), true);
-    expect(outcome.unknown).toEqual(["gk-x"]);
-    expect(fake.items.get(fake.refOf("gk-x"))).toBe(theirs);
-  });
-
-  it("keeps syncing the rest when one item fails, and retries it next time", async () => {
-    const fake = fakeMemoryStore(project);
-    fake.failPut.add("gk-1");
-    const first = await sync(fake, ledger(gotcha, command));
-    expect(first.outcome.failed).toEqual([{ id: "gk-1", error: "server down" }]);
-    expect(first.outcome.written).toEqual(["cmd-1"]);
-    fake.failPut.clear();
-    const second = await sync(fake, ledger(gotcha, command), first.cache);
-    expect(second.outcome.written).toEqual(["gk-1"]);
-  });
-
-  it("takes the text from a listing that carries it and reads no item one by one", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) }, { listsText: true });
-    const { outcome } = await sync(fake, ledger(gotcha, command), emptyCache(), new Set(), true);
-    expect(outcome.adopted).toEqual(["gk-1"]);
-    expect(outcome.written).toEqual(["cmd-1"]);
-    expect(fake.calls).toEqual(["list", "put cmd-1"]);
-  });
-
-  it("hands the store the entry's signature with the text", async () => {
-    const fake = fakeMemoryStore(project);
-    await sync(fake, ledger(gotcha));
-    expect(fake.signatures).toEqual([{ project, id: "gk-1", updated: ts }]);
-  });
-
-  it("notes when memory listed as many items as it gives at once", async () => {
-    const fake = fakeMemoryStore(project, {}, { cut: true });
-    const { cache } = await sync(fake, ledger(gotcha), emptyCache(), new Set(), true);
-    expect(cache.listCut).toBe(true);
-  });
-
-  it("keeps the copy that matches the ledger and removes the other copies", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) }, { listsText: true });
-    fake.items.set(`${fake.refOf("gk-1")}#2`, renderItem(gotcha, project));
-    fake.items.set(`${fake.refOf("gk-1")}#3`, renderItem({ ...gotcha, content: "An older wording", updated: "2026-10-22T10:00:00.000Z" }, project));
-    const { cache, outcome } = await sync(fake, ledger(gotcha), emptyCache(), new Set(), true);
-    expect(outcome.duplicates).toEqual(["gk-1", "gk-1"]);
-    expect([...fake.items.keys()]).toEqual([fake.refOf("gk-1")]);
-    expect(cache.items["gk-1"]?.ref).toBe(fake.refOf("gk-1"));
-    expect(memoryOutcomeText(outcome)).toContain("2 duplicates removed");
-  });
-
-  it("keeps the newest copy when none matches the ledger", async () => {
-    const newer = renderItem({ ...gotcha, content: "Ahead in another clone", updated: later }, project);
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem({ ...gotcha, content: "Old", updated: "2026-10-22T10:00:00.000Z" }, project) }, { listsText: true });
-    fake.items.set(`${fake.refOf("gk-1")}#2`, newer);
-    const { outcome } = await sync(fake, ledger(gotcha), emptyCache(), new Set(), true);
-    expect(outcome.duplicates).toEqual(["gk-1"]);
-    expect(outcome.newer).toEqual(["gk-1"]);
-    expect([...fake.items.values()]).toEqual([newer]);
-  });
-
-  it.each([false, true])("keeps a newer copy even when another matches the ledger (cached: %s)", async (cached) => {
-    const text = renderItem(gotcha, project);
-    const newer = renderItem({ ...gotcha, content: "Ahead in another clone", updated: later }, project);
-    const fake = fakeMemoryStore(project, { "gk-1": text }, { listsText: true });
-    const newerRef = `${fake.refOf("gk-1")}#2`;
-    fake.items.set(newerRef, newer);
-    const sent: MemoryCache = cached ? { ...emptyCache(), items: { "gk-1": { ref: fake.refOf("gk-1"), text, updated: ts } } } : emptyCache();
-    const { cache, outcome } = await sync(fake, ledger(gotcha), sent, new Set(), true);
-    expect([...fake.items.entries()]).toEqual([[newerRef, newer]]);
-    expect(outcome.newer).toEqual(["gk-1"]);
-    expect(outcome.duplicates).toEqual(["gk-1"]);
-    expect(outcome.written).toEqual([]);
-    expect(cache.items["gk-1"]).toBeUndefined();
-  });
-
-  it("removes every copy of a retired entry", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) }, { listsText: true });
-    fake.items.set(`${fake.refOf("gk-1")}#2`, renderItem(gotcha, project));
-    const { outcome } = await sync(fake, ledger({ ...gotcha, status: "deprecated", updated: later }), emptyCache(), new Set(), true);
-    expect(outcome.removed).toEqual(["gk-1"]);
-    expect(fake.items.size).toBe(0);
-  });
-
-  it("leaves copies alone when the listing has no text to choose by", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) });
-    fake.items.set(`${fake.refOf("gk-1")}#2`, renderItem(gotcha, project));
-    const { outcome } = await sync(fake, ledger(gotcha), emptyCache(), new Set(), true);
-    expect(outcome.duplicates).toEqual([]);
-    expect(fake.items.size).toBe(2);
-  });
-
-  it("forgets the ref it sent when that copy was the duplicate it removed", async () => {
-    const fake = fakeMemoryStore(project, { "gk-1": renderItem(gotcha, project) }, { listsText: true });
-    fake.items.set(`${fake.refOf("gk-1")}#2`, renderItem(gotcha, project));
-    const sentThere: MemoryCache = { ...emptyCache(), items: { "gk-1": { ref: `${fake.refOf("gk-1")}#2`, text: renderItem(gotcha, project), updated: ts } } };
-    const { cache, outcome } = await sync(fake, ledger(gotcha), sentThere, new Set(), true);
-    expect(outcome.duplicates).toEqual(["gk-1"]);
-    expect(cache.items["gk-1"]?.ref).toBe(fake.refOf("gk-1"));
-  });
-
-  it("stops at a refusal, keeps what it sent before it, and says why", async () => {
-    const fake = fakeMemoryStore(project);
-    fake.refusePut.add("cmd-1");
-    const procedure = entry({ id: "proc-1", type: "procedure", title: "Release", content: "1. npm run check", created: ts, updated: ts });
-    const { cache, outcome } = await sync(fake, ledger(gotcha, command, procedure));
-    expect(outcome.written).toEqual(["gk-1"]);
-    expect(outcome.refused).toBe("mem0 refused the request (HTTP 401): Invalid API key");
-    expect(fake.calls).not.toContain("fetch proc-1");
-    expect(cache.items["gk-1"]).toBeDefined();
-    expect(memoryOutcomeText(outcome)).toContain("stopped: mem0 refused the request (HTTP 401)");
+  it("leaves the state it was given untouched", () => {
+    const state = yes();
+    settle(state, ledger(gotcha), "done", `gk-1@${ts}@legacy.0`);
+    expect(state.sent).toEqual({});
   });
 });
 
-describe("syncMemory", () => {
-  const withLedger = async (...entries: Entry[]) => {
+describe("consent", () => {
+  it("trims the name but distinguishes differently cased connections", () => {
+    expect(allowMemory(yes({ sent: { "gk-1": ts } }), " openviking ", project, "binding")).toMatchObject({ consent: "yes", memory: "openviking", sent: { "gk-1": ts } });
+    expect(allowMemory(yes({ sent: { "gk-1": ts } }), "OpenViking", project, "binding")).toMatchObject({ consent: "yes", memory: "OpenViking", sent: {} });
+  });
+
+  it("forgets what it sent when the memory changes", () => {
+    const state = allowMemory(yes({ sent: { "gk-1": ts }, deferred: { "cmd-1": ts } }), "mem0", project, "binding");
+    expect([state.memory, state.sent, state.deferred]).toEqual(["mem0", {}, {}]);
+  });
+
+  it("keeps what was sent after a no or a none", () => {
+    expect(denyMemory(yes({ sent: { "gk-1": ts } }))).toMatchObject({ consent: "no", sent: { "gk-1": ts } });
+    expect(noMemory(yes({ sent: { "gk-1": ts } }))).toMatchObject({ consent: "none", sent: { "gk-1": ts } });
+  });
+
+  it("keeps skipped removals tracked without issuing them again until retried", () => {
+    const entries = ledger(gotcha, command);
+    const clearing = startClear(yes({ sent: { "gk-1": ts, "cmd-1": ts }, deferred: { "gk-1": "removed" } }));
+    expect([clearing.consent, clearing.clearing, clearing.deferred]).toEqual(["no", true, {}]);
+    const batch = lists(entries, clearing);
+    expect(batch.save).toEqual([]);
+    expect(batch.remove.map((item) => item.key)).toEqual([`archivist/${project}/cmd-1`, `archivist/${project}/gk-1`]);
+    const done = settle(clearing, entries, "done", batch.remove[0]!.mark);
+    const skipped = settle(done.state, entries, "skip", batch.remove[1]!.mark);
+    expect([skipped.state.sent, skipped.state.clearing]).toEqual([{ "gk-1": ts }, true]);
+    expect(lists(entries, skipped.state)).toMatchObject({ remove: [], deferred: 1 });
+    const [retried] = lists(entries, skipped.state, { retry: true }).remove;
+    expect(retried).toEqual(batch.remove[1]);
+    expect(settle(skipped.state, entries, "done", retried!.mark).state).toMatchObject({ sent: {}, clearing: false });
+  });
+
+  it("issues only identifiers to clear an entry unknown to the ledger", () => {
+    expect(lists(ledger(), startClear(yes({ sent: { "other-1": ts } }))).remove).toEqual([
+      { mark: "other-1@removed@legacy.1", key: `archivist/${project}/other-1`, signature: `Project: ${project} · Archivist other-1 ·`, versions: [ts] },
+    ]);
+  });
+
+  it("stops a clear when the memory is allowed again, and keeps the rest tracked", () => {
+    const state = allowMemory(startClear(yes({ sent: { "gk-1": ts } })), "openviking", project, "binding");
+    expect(state).toMatchObject({ consent: "yes", clearing: false, sent: { "gk-1": ts } });
+  });
+
+  it("has nothing to clear when nothing was sent", () => {
+    expect(startClear(yes())).toMatchObject({ consent: "no", clearing: false });
+  });
+});
+
+describe("the state file", () => {
+  it("keeps each platform's block apart", async () => {
     const io = memoryIo();
-    await appendLedger(
-      io,
-      entries.map((e) => ({ v: 1, ts, op: "add", entry: e })),
-    );
-    return io;
-  };
-
-  it("syncs from the ledger file, then skips while the ledger stays the same", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    const first = await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    expect(first?.written).toEqual(["gk-1"]);
-    fake.calls.length = 0;
-    expect(await syncMemory({ io, store: fake.store, project, mode: "fast", now: later })).toBeUndefined();
-    expect(fake.calls).toEqual([]);
+    await updateMemoryState({ ...io, target: "codex" }, (s) => allowMemory(s, "openviking", project, "binding"));
+    await updateMemoryState({ ...io, target: "claude" }, noMemory);
+    expect((await loadMemoryState({ ...io, target: "codex" })).consent).toBe("yes");
+    expect(Object.keys(await loadMemoryPlatforms(io)).sort()).toEqual(["claude", "codex"]);
   });
 
-  it("tries a failed item again on the next sync even if the ledger did not change", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    fake.failPut.add("gk-1");
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    fake.failPut.clear();
-    expect((await syncMemory({ io, store: fake.store, project, mode: "fast", now: later }))?.written).toEqual(["gk-1"]);
+  it.each(["not json", "{}", "null", '{"v":1,"platforms":{"claude":{"consent":"yes"}}}', '{"v":1,"platforms":{"claude":{"consent":"maybe","sent":[1],"deferred":"x"}}}'])(
+    "reads %s without failing",
+    async (text) => {
+      const state = await loadMemoryState(memoryIo({ [MEMORY_STATE]: text }));
+      expect([state.sent, state.deferred]).toEqual([{}, {}]);
+      expect(["unasked", "yes"]).toContain(state.consent);
+    },
+  );
+
+  it("writes a sound file over a broken one", async () => {
+    const io = memoryIo({ [MEMORY_STATE]: "not json" });
+    await updateMemoryState(io, (s) => allowMemory(s, "openviking", project, "binding"));
+    expect(JSON.parse(io.files.get(MEMORY_STATE)!)).toEqual({ v: 1, platforms: { claude: { consent: "yes", memory: "openviking", project, binding: "binding", generation: 1, sent: {}, deferred: {}, clearing: false } } });
   });
 
-  it("checks memory when this copy has sent nothing yet", async () => {
-    const io = await withLedger(gotcha);
-    const theirs = renderItem(entry({ id: "gk-x", type: "gotcha", title: "From another clone", content: "Only there", created: ts, updated: ts }), project);
-    const fake = fakeMemoryStore(project, { "gk-x": theirs });
-    const outcome = await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    expect(outcome?.unknown).toEqual(["gk-x"]);
+
+});
+
+describe("the reminder", () => {
+  it.each([
+    ["yes", 3, "command", "Archivist memory: 3 entries are waiting. Run the Archivist memory skill to carry them to the memory connected to this agent."],
+    ["unasked", 1, "command", "Archivist memory: 1 entry is waiting. Run the Archivist memory skill to carry it to the memory connected to this agent."],
+    ["unasked", 3, "start", undefined],
+    ["no", 3, "command", undefined],
+    ["none", 3, "command", undefined],
+    ["yes", 0, "start", undefined],
+  ] as const)("%s, %i waiting, at %s", (consent, waiting, at, line) => {
+    expect(reminderLine(consent, waiting, at)).toBe(line);
   });
 
-  it("knows memory is up to date until the ledger changes or a sync failed", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    expect(await memoryUpToDate(io, "fake")).toBe(false);
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    expect(await memoryUpToDate(io, "fake")).toBe(true);
-    await appendLedger(io, [{ v: 1, ts: later, op: "add", entry: command }]);
-    expect(await memoryUpToDate(io, "fake")).toBe(false);
-    fake.failPut.add("cmd-1");
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: later });
-    expect(await memoryUpToDate(io, "fake")).toBe(false);
+  it("says nothing when the project switched carry-over off", async () => {
+    const io = memoryIo({ ".archivist/config.json": '{"memory":{"enabled":false}}' });
+    await appendLedger(io, [{ v: 1, ts, op: "add", entry: gotcha }]);
+    expect(await memoryReminder(io, "command")).toBeUndefined();
   });
 
-  it("checks memory at every session start when reading it is free", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: ts });
-    fake.calls.length = 0;
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: later });
-    expect(fake.calls).toContain("list");
+  it("counts what waits for the platform that asks", async () => {
+    const io = memoryIo();
+    await appendLedger(io, [{ v: 1, ts, op: "add", entry: gotcha }]);
+    expect(await memoryReminder(io, "command")).toContain("1 entry is waiting");
+    await updateMemoryState(io, noMemory);
+    expect(await memoryReminder(io, "command")).toBeUndefined();
+  });
+});
+
+describe("status", () => {
+  it("says where the project stands and what an earlier version left behind", async () => {
+    const io = memoryIo({ ".archivist/.local/memory-openviking.json": "{}" });
+    await appendLedger(io, [
+      { v: 1, ts, op: "add", entry: gotcha },
+      { v: 1, ts, op: "add", entry: command },
+    ]);
+    await updateMemoryState(io, (s) => ({ ...allowMemory(s, "openviking", project, "binding"), sent: { "gk-1": ts } }));
+    expect((await memoryStatusText({ io, project })).split("\n")).toEqual([
+      "Memory carry-over: on",
+      `Platform: claude · keys archivist/${project}/<id>`,
+      'Consent: yes, memory "openviking"',
+      "In memory: 1 · waiting: 1 · to remove: 0 · deferred: 0",
+      "Earlier versions of Archivist wrote entries to openviking directly: they may still be there, and this version does not track them.",
+    ]);
   });
 
-  it("checks memory whose reads cost quota at most once a day, unless asked by hand", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project, {}, { readsCostQuota: true });
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: "2026-10-23T10:00:00.000Z" });
-    fake.calls.length = 0;
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: "2026-10-23T20:00:00.000Z" });
-    expect(fake.calls).toEqual([]);
-    await syncMemory({ io, store: fake.store, project, mode: "full", now: "2026-10-23T21:00:00.000Z" });
-    expect(fake.calls).toContain("list");
-    fake.calls.length = 0;
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: "2026-10-24T22:00:00.000Z" });
-    expect(fake.calls).toContain("list");
+  it("says what stays in memory after a no", async () => {
+    const io = memoryIo();
+    await updateMemoryState(io, (s) => denyMemory({ ...allowMemory(s, "openviking", project, "binding"), sent: { "gk-1": ts } }));
+    const text = await memoryStatusText({ io, project });
+    expect(text).toContain("Consent: no");
+    expect(text).toContain('1 entries to check in "openviking": run the Archivist memory skill with clear.');
   });
 
-  it("pauses after a refusal until the next session start or a sync by hand", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    fake.refusePut.add("gk-1");
-    expect((await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts }))?.refused).toBeDefined();
-    fake.calls.length = 0;
-    await appendLedger(io, [{ v: 1, ts: later, op: "add", entry: command }]);
-    expect(await syncMemory({ io, store: fake.store, project, mode: "fast", now: later })).toBeUndefined();
-    expect(fake.calls).toEqual([]);
-    fake.refusePut.clear();
-    expect((await syncMemory({ io, store: fake.store, project, mode: "start", now: later }))?.written.sort()).toEqual(["cmd-1", "gk-1"]);
-    expect((await loadMemoryCache(io, "fake", project)).paused).toBeUndefined();
-  });
-
-  it("sends the other entries when memory turns one down, then waits for the next session", async () => {
-    const io = await withLedger(gotcha, command);
-    const fake = fakeMemoryStore(project);
-    fake.rejectPut.add("gk-1");
-    const first = await syncMemory({ io, store: fake.store, project, mode: "start", now: ts });
-    expect(first?.written).toEqual(["cmd-1"]);
-    expect(first?.rejected).toBe("mem0 rejected the request (HTTP 400): BYOK required");
-    expect((await loadMemoryCache(io, "fake", project)).paused).toBe("mem0 rejected the request (HTTP 400): BYOK required");
-    fake.calls.length = 0;
-    const procedure = entry({ id: "proc-1", type: "procedure", title: "Release", content: "1. npm run check", created: later, updated: later });
-    await appendLedger(io, [{ v: 1, ts: later, op: "add", entry: procedure }]);
-    expect(await syncMemory({ io, store: fake.store, project, mode: "fast", now: later })).toBeUndefined();
-    expect(fake.calls).toEqual([]);
-    fake.rejectPut.clear();
-    expect((await syncMemory({ io, store: fake.store, project, mode: "start", now: later }))?.written.sort()).toEqual(["gk-1", "proc-1"]);
-  });
-
-  it("stops at a refusal while listing and waits for the next session", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    fake.listErrors.push(new MemoryRefused("mem0 refused the request (HTTP 429): quota"));
-    const outcome = await syncMemory({ io, store: fake.store, project, mode: "start", now: ts });
-    expect(outcome?.refused).toBe("mem0 refused the request (HTTP 429): quota");
-    expect(fake.calls).toEqual(["list"]);
-    expect((await loadMemoryCache(io, "fake", project)).paused).toBe("mem0 refused the request (HTTP 429): quota");
-  });
-
-  it("stops and waits for the next session when memory turns down its listing", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    fake.listErrors.push(new MemoryRejected("mem0 rejected the request (HTTP 400): bad filter"));
-    const outcome = await syncMemory({ io, store: fake.store, project, mode: "start", now: ts });
-    expect(outcome?.refused).toBe("mem0 rejected the request (HTTP 400): bad filter");
-    expect(fake.calls).toEqual(["list"]);
-    expect((await loadMemoryCache(io, "fake", project)).paused).toBe("mem0 rejected the request (HTTP 400): bad filter");
-  });
-
-  it("tells that the store in use is paused, so a fast sync has nothing to do", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    fake.refusePut.add("gk-1");
-    expect(await memoryPaused(io, "fake")).toBe(false);
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    expect(await memoryPaused(io, "fake")).toBe(true);
-    expect(await memoryPaused(io, "other")).toBe(false);
-  });
-
-  it("does not count a refused run as the day's check of memory", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project, {}, { readsCostQuota: true });
-    fake.refusePut.add("gk-1");
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: "2026-10-23T10:00:00.000Z" });
-    fake.refusePut.clear();
-    fake.calls.length = 0;
-    await syncMemory({ io, store: fake.store, project, mode: "start", now: "2026-10-23T11:00:00.000Z" });
-    expect(fake.calls).toContain("list");
-  });
-
-  it("tells whether memory is up to date from the store in use only", async () => {
-    const io = await withLedger(gotcha);
-    io.files.set(memoryCachePath("old"), JSON.stringify({ store: "old", project, items: {}, ledgerMark: "stale" }));
-    const fake = fakeMemoryStore(project);
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    expect(await memoryUpToDate(io, "fake")).toBe(true);
-    expect(await memoryUpToDate(io, "old")).toBe(false);
-  });
-
-  it("clears this project's Archivist items, leaves what a person put there, and forgets what it sent", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    fake.items.set(fake.refOf("notes"), "# My own notes\n");
-    expect(await clearMemory(io, fake.store, project)).toEqual(["gk-1"]);
-    expect([...fake.items.keys()]).toEqual([fake.refOf("notes")]);
-    expect((await loadMemoryCache(io, "fake", project)).items).toEqual({});
-  });
-
-  it("clears from the listing alone when it carries the text", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project, {}, { listsText: true });
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    fake.calls.length = 0;
-    expect(await clearMemory(io, fake.store, project)).toEqual(["gk-1"]);
-    expect(fake.calls).toEqual(["list", `remove ${fake.refOf("gk-1")}`]);
-  });
-
-  it("starts a fresh cache when the project is no longer the one it was written for", async () => {
-    const io = await withLedger(gotcha);
-    const fake = fakeMemoryStore(project);
-    await syncMemory({ io, store: fake.store, project, mode: "fast", now: ts });
-    expect((await loadMemoryCache(io, "fake", project)).items["gk-1"]).toBeDefined();
-    expect((await loadMemoryCache(io, "fake", "github.com/someone/else")).items).toEqual({});
+  it("says why carry-over is off and how far a clear got", async () => {
+    const io = memoryIo({ ".archivist/config.json": '{"memory":{"enabled":false}}' });
+    await updateMemoryState(io, (s) => startClear({ ...allowMemory(s, "openviking", project, "binding"), sent: { "gk-1": ts } }));
+    const text = await memoryStatusText({ io, project });
+    expect(text).toContain("Memory carry-over: off (memory carry-over is off for this project (memory.enabled: false in .archivist/config.json))");
+    expect(text).toContain("Clearing: 1 left to remove. Run the Archivist memory skill with clear to continue.");
   });
 });

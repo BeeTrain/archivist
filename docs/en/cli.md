@@ -44,6 +44,7 @@ Exit codes:
 | `archivist edit <id> [--title "…"] [--content "…"] [--why "…"] [--paths a,b]` | fix an entry; an empty `--paths ""` removes the path binding |
 | `archivist deprecate <id> --reason "…"` | deprecate an entry; it stays in the ledger with the reason |
 | `archivist recall <words>` | search the ledger (BM25); the agent calls it instead of exploring |
+| `archivist memory [status\|pending\|done\|skip\|allow\|deny\|none\|clear]` | the books on carrying entries to the agent's memory: what is waiting, what is done and the person's consent; see [External memory](memory.md#commands) |
 | `archivist stats` | task metrics and entry use: up to 15 entries that have a history |
 | `archivist health` | one summary: the knowledge base, analyses, failures, spending, unused entries, `lint` findings — and what to do |
 | `archivist lint` | duplicates and contradictions, stale entries, decisions without a reason, entries judged wrong more often than helpful, budget overflow |
@@ -60,7 +61,8 @@ How the arguments work:
 - `--evidence` lists the project files the entry rests on. If they disappear, the entry becomes stale.
 - Text and reasons longer than `budgets.maxContentChars` are truncated with "…". The limit is 400 characters, and 1500 for the text of a procedure. An update of a procedure by analysis truncates its text to the general limit. A title is truncated after 120 characters.
 - `init` passes the commands it finds through the same `apply.*` thresholds as analysis. If you raise `apply.autoConfidence` above 0.85 or remove `command` from `apply.autoTypes`, `init` records nothing and reports that it found no new commands.
-- `archivist recall` in the terminal searches only the ledger. `/archivist recall` in Claude Code also searches external memory.
+- `archivist recall` and `/archivist recall` search only the ledger.
+- `add`, `apply`, `edit` and `deprecate` end their output with the line `Archivist memory: …` if entries are waiting to be carried to the agent's memory and the consent is "yes" or "not asked". The agent runs the `memory` skill on this line.
 
 `health` and `gc` rely on usage history, which builds up almost exclusively in Claude Code. On other platforms only a command run in an analyzed task counts as use, so `gc` will propose deprecating almost all gotchas and procedures older than the period. Review the list before `--apply`. For details, see [Usage history](how-it-works.md#usage-history).
 
@@ -80,7 +82,7 @@ How the arguments work:
 - Without `--root`, a command works with the project in the current directory, so run it from the project directory. In Codex, `analysis --root` fails with an error, while after an action (`analysis enable --root`) and in `collection` the flag is silently ignored. In OpenCode, `analysis --root` also fails with an error, and after `status`, `enable` or `disable` the flag is ignored.
 - `analysis run` in Codex processes the queue while it has scheduled tasks, including retries postponed by 15 minutes, so it can run for a long time. In Antigravity, `analysis run` makes one pass over the queue.
 - `register` adds the project to the Antigravity panel's project list. `init`, `add`, `status` and `panel` from the Antigravity CLI also register the project.
-- `/archivist memory` and `/archivist log` are commands of the Claude Code mod; the CLI does not have them.
+- `/archivist log` is a command of the Claude Code mod; the CLI does not have it. `/archivist memory` in Claude Code shows the same as `archivist memory status`.
 
 ## Web panel
 
@@ -109,7 +111,7 @@ In Codex, the `panel` skill opens this same panel. OpenCode Desktop and Antigrav
 
 What is removed and what stays:
 - Only files with Archivist's generation mark are removed; hand-written files stay. A directory is removed only if it has become empty.
-- Without `--purge`, the ledger, settings, `INDEX.md`, ADRs, `.archivist/.local/`, the views of other platforms, the Antigravity panel's project list and external memory stay. The command reminds you what is left and how to remove the plugin.
+- Without `--purge`, the ledger, settings, `INDEX.md`, ADRs, `.archivist/.local/`, the views of other platforms, the Antigravity panel's project list and entries in external memory stay. The command reminds you what is left, how many entries are in the agent's memory and how to remove the plugin.
 - Codex and Antigravity share the `.agents/skills/` directory. Running `uninstall` for one of them also deletes the other's procedures, and the other restores them at the start of its next session.
 - `--purge` also deletes the whole `.archivist/` directory:
   - the ledger, settings, `INDEX.md` and ADRs;
@@ -120,7 +122,7 @@ What is removed and what stays:
 
 To remove Archivist from a project completely:
 
-1. If entries went to external memory, clear it with `/archivist memory clear` in Claude Code. `uninstall` does not touch external memory.
+1. If entries went to external memory, call the `memory` skill with the argument `clear` on every platform where you gave consent. `uninstall` does not touch external memory, and after `--purge` the books on what was sent are deleted, so you would have to remove the items by hand.
 2. On each platform where the plugin is installed, run `uninstall` and disable its plugin.
 3. Delete `.archivist/`: with `uninstall --purge` before you disable the last plugin, or by hand.
 

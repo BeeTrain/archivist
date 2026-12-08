@@ -22,6 +22,8 @@ import {
 import { nodeIo } from "../src/cli/node-io.js";
 import { DEFAULT_CONFIG } from "../src/core/config.js";
 import { PATHS } from "../src/core/io.js";
+import { appendLedger } from "../src/core/ledger.js";
+import { MEMORY_STATE } from "../src/core/memory.js";
 import { renderAll } from "../src/core/render.js";
 import { entry, memoryIo } from "./helpers.js";
 
@@ -97,6 +99,25 @@ describe("Antigravity adapter", () => {
       const steps = startOut.injectSteps as { systemMessage: { systemMessage: string } }[];
       expect(steps).toHaveLength(1);
       expect(steps[0]!.systemMessage.systemMessage).toContain("npm run build");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ends the session-start message with what waits for memory, and stays silent on an empty ledger", async () => {
+    const root = await mkdtemp(join(tmpdir(), "archivist-agy-memory-"));
+    try {
+      const io = nodeIo(root, "antigravity");
+      const start = () => handleHook({ conversationId: "conv-1", workspacePaths: [root], cwd: root, hookEventName: "SessionStart" });
+      await io.write(MEMORY_STATE, JSON.stringify({ v: 1, platforms: { antigravity: { consent: "yes", memory: "openviking", sent: {}, deferred: {} } } }));
+      expect(await start()).toEqual({});
+      const fact = entry({ id: "c", type: "command", title: "Build", content: "npm run build" });
+      await appendLedger(io, [{ v: 1, ts: fact.created, op: "add", entry: fact }]);
+      const steps = (await start()).injectSteps as { systemMessage: { systemMessage: string } }[];
+      expect(steps[0]!.systemMessage.systemMessage.endsWith("\nArchivist memory: 1 entry is waiting. Run the Archivist memory skill to carry it to the memory connected to this agent.\n")).toBe(true);
+      await io.write(MEMORY_STATE, JSON.stringify({ v: 1, platforms: { antigravity: { consent: "unasked", sent: {}, deferred: {} } } }));
+      const quiet = (await start()).injectSteps as { systemMessage: { systemMessage: string } }[];
+      expect(quiet[0]!.systemMessage.systemMessage).not.toContain("Archivist memory:");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -233,7 +254,15 @@ describe("Antigravity adapter", () => {
       const initOut = await execFileAsync(process.execPath, [cli, "init", "--root", root], { env });
       expect(initOut.stdout).toContain("Archivist set up");
 
-      await execFileAsync(process.execPath, [cli, "add", "--root", root, "--type", "gotcha", "--title", "CLI works", "--content", "Always use node 20+."], { env });
+      const addOut = await execFileAsync(process.execPath, [cli, "add", "--root", root, "--type", "gotcha", "--title", "CLI works", "--content", "Always use node 20+."], { env });
+      expect(addOut.stdout.trimEnd().split("\n").at(-1)).toMatch(/^Archivist memory: \d+ entr(y is|ies are) waiting\./);
+      const noneOut = await execFileAsync(process.execPath, [cli, "memory", "none", "--root", root], { env });
+      expect(noneOut.stdout.trim()).toBe("Recorded: no memory is connected to this agent.");
+      const quietOut = await execFileAsync(process.execPath, [cli, "add", "--root", root, "--type", "gotcha", "--title", "Port is fixed", "--content", "The sidecar listens on 4317."], { env });
+      expect(quietOut.stdout).not.toContain("Archivist memory:");
+      const memoryOut = await execFileAsync(process.execPath, [cli, "memory", "--root", root], { env });
+      expect(memoryOut.stdout).toContain("Platform: antigravity · keys archivist/local/");
+      expect(memoryOut.stdout).toContain("Consent: no memory connected");
       const recallOut = await execFileAsync(process.execPath, [cli, "recall", "--root", root, "CLI works"], { env });
       expect(recallOut.stdout).toContain("CLI works");
 

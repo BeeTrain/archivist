@@ -3,6 +3,7 @@ import { analyzeSegment } from "../src/analyzer/pipeline.js";
 import { PATHS, type Llm } from "../src/core/io.js";
 import { appendLedger, loadState } from "../src/core/ledger.js";
 import { gcReport, healthText } from "../src/core/maintenance.js";
+import { MEMORY_STATE } from "../src/core/memory.js";
 import { ANALYSES, BASELINE, METRICS, loadAnalyses } from "../src/core/metrics.js";
 import { USAGE } from "../src/core/usage.js";
 import { config, entry, memoryIo, segment } from "./helpers.js";
@@ -49,6 +50,36 @@ describe("health", () => {
     expect(todo).toContain("3 entries never met in a week");
     expect(todo).toContain("nothing recorded in a week of tasks");
     expect(todo).toContain("no baseline yet");
+  });
+});
+
+describe("memory in health", () => {
+  const stamp = day(3);
+  const fact = (id: string) => entry({ id, type: "command", title: `Fact ${id}`, content: `\`run ${id}\``, evidence: [{ file: "package.json" }], created: stamp, updated: stamp });
+  const project = async (platforms?: object, rulesFiles = true) => {
+    const io = memoryIo({ "package.json": "{}" });
+    await appendLedger(io, [fact("cmd-a"), fact("cmd-b")].map(add));
+    if (platforms) io.files.set(MEMORY_STATE, JSON.stringify({ v: 1, platforms }));
+    const cfg = config();
+    return healthText(io, (await loadState(io)).entries, { ...cfg, rules: { ...cfg.rules, files: rulesFiles } }, now, {});
+  };
+
+  it("shows each platform's memory and what waits for the skill", async () => {
+    const text = await project({ codex: { consent: "yes", memory: "openviking", sent: { "cmd-a": stamp }, deferred: {} }, claude: { consent: "none", sent: {}, deferred: {} } });
+    expect(text).toContain('## Memory\n- claude: consent no memory connected, 0 in memory, 2 waiting, 0 to remove, 0 deferred\n- codex: consent yes ("openviking"), 1 in memory, 1 waiting, 0 to remove, 0 deferred');
+    expect(text.split("## What to do\n")[1]).toContain("the Archivist memory skill: 1 entries wait to reach the agent's memory");
+  });
+
+  it("has no memory section before any agent was asked", async () => {
+    const text = await project();
+    expect(text).not.toContain("## Memory");
+    expect(text).not.toContain("memory skill");
+  });
+
+  it("warns when rule files are off and no memory holds the entries", async () => {
+    const todo = (await project({ codex: { consent: "yes", memory: "openviking", sent: {}, deferred: {} } }, false)).split("## What to do\n")[1]!;
+    expect(todo).toContain("rule files are off and no agent memory has received the entries: no agent sees them (run the Archivist memory skill, or set rules.files to true)");
+    expect((await project({ codex: { consent: "yes", memory: "openviking", sent: { "cmd-a": stamp }, deferred: {} } }, false)).split("## What to do\n")[1]).not.toContain("rule files are off");
   });
 });
 

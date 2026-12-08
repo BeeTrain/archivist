@@ -2,7 +2,7 @@
 
 **English** · [Русский](../ru/claude-code.md) · [简体中文](../zh-CN/claude-code.md)
 
-In Claude Code, Archivist works as a mod: it collects the task context, starts analysis on its own and shows the result right in the session. This is the most complete version of the plugin: only here are high-confidence entries applied without review, tasks compared with the baseline and knowledge sent to external memory.
+In Claude Code, Archivist works as a mod: it collects the task context, starts analysis on its own and shows the result right in the session. This is the most complete version of the plugin: only here are high-confidence entries applied without review, and tasks are compared with the baseline.
 
 ## Requirements
 
@@ -43,6 +43,7 @@ After updating, run `/reload-plugins` or start a new session.
   - `.claude/rules/archivist/<area>.md` holds facts and decisions for a part of the code, with `paths:` in the frontmatter. Claude Code loads such a file only when the agent works with matching files.
   - Procedures become skills in `.claude/skills/archivist-*/SKILL.md`.
 - The generated `core.md` tells the agent to look for knowledge with `archivist recall <words>` before exploring the project.
+- If you allowed saving knowledge to the agent's memory and something is waiting to be carried, the mod adds one line `Archivist memory: …` to the session-start context, and the status line shows `· N for memory`. For details, see the [External memory](memory.md) page.
 
 ## Commands and skills
 
@@ -57,11 +58,11 @@ The mod command `/archivist` is available in the session:
 | `/archivist skip <n\|id\|1,3\|all>` | reject; a similar addition is not proposed again |
 | `/archivist health` | one summary of how Archivist is working in this project: the knowledge base, analyses over the week, failures, spending, unused entries, `lint` findings — and what to do |
 | `/archivist stats` | metrics of recent tasks against the baseline and how each entry performs |
-| `/archivist recall <words>` | entries on a topic: cheaper than searching the code; also searches external memory |
+| `/archivist recall <words>` | entries on a topic: cheaper than searching the code; searches only the ledger |
 | `/archivist edit <id> [--title "…"] [--content "…"] [--why "…"] [--paths "…"]` | fix what was recorded; an empty `--paths ""` removes the path binding |
 | `/archivist deprecate <id> --reason "…"` | deprecate an entry; it stays in the ledger with the reason |
 | `/archivist log` | background analysis diagnostics: the last lines of the mod log |
-| `/archivist memory [status\|sync\|clear\|on\|off]` | external memory, see [External memory](memory.md) |
+| `/archivist memory` | carry-over to the agent's memory: the consent, how many entries are in memory, waiting and deferred; see [External memory](memory.md) |
 
 How the arguments work:
 - `apply` and `skip` take numbers from `review`, proposal ids and lists of them separated by commas or spaces. `all` works only as the sole argument.
@@ -75,6 +76,7 @@ Skills:
 | `/archivist:triage` | the agent checks technical proposals against the code and handles them itself, and asks you only about decisions and removals |
 | `/archivist:remember [what]` | record a command or gotcha manually |
 | `/archivist:decide [what]` | record a decision as an ADR: with its reason and the rejected options |
+| `/archivist:memory [retry\|clear]` | carry entries to the memory connected to the agent: save new and changed ones, remove the deprecated ones; `clear` removes everything saved |
 
 CLI commands (`archivist init`, `lint`, `gc`, `doctor` and others) are described in [Shared CLI](cli.md).
 
@@ -86,7 +88,7 @@ The analysis result is visible right away:
 - a line under the next reply;
 - the full report with `/archivist`.
 
-The report lists what was recorded and proposed, the cost of each step and, if external memory was used, the facts shown to the curator.
+The report lists what was recorded and proposed and the cost of each step.
 
 The `report.mode` key sets the mode:
 - `quiet` (default) — status line, toast and a line under the reply;
@@ -136,17 +138,17 @@ The shared `.archivist/config.json` keys are described on the [Settings](configu
 | `report.mode` | `"quiet"` | `quiet` — status line, toast, a line under the reply; `rewake` — the session gets a turn with the report |
 | `report.toastMs` | `15000` | how long the toast stays |
 
-External memory settings — the `memory.*` keys and the personal fields in `/config` — are described on the [External memory](memory.md) page.
+The `memory.enabled` and `memory.project` keys are described on the [External memory](memory.md#project-settings) page.
 
 ## External memory
 
-Only in Claude Code does Archivist also put entries into external long-term memory — OpenViking or mem0 — and, before curation, search it for what other agents already know. Each user picks the memory system in `/config`, and only explicitly enabled projects go to the mem0 cloud. Everything about it is on the [External memory](memory.md) page.
+Archivist does not connect to memory itself. The agent saves entries to the memory connected to the Claude Code session: an MCP server or a memory plugin. The `/archivist:memory` skill does this: it runs as the last step of `triage`, `remember` and `decide`, and asks for your consent once before the first save. Entries applied by background analysis go to memory after the next work with Archivist or at the start of the next session. Everything about it is on the [External memory](memory.md) page.
 
 ## What is stored and what goes to the model
 
 - `.archivist/.local/` keeps session data: task reports with prompt quotes, session ids and token usage, metrics and entry usage history. This directory does not go into git. Until analysis, a task's activity log is kept in the plugin storage, outside the project.
 - Data reaches the model only under the session's sign-in. reflect gets a question on top of the session context (or a digest); curate gets the notes and the most relevant existing entries.
-- External memory receives sanitized entries and search queries; details are on the [External memory](memory.md#what-goes-to-memory) page.
+- The agent carries entries to external memory, and only after your consent. For details, see the [External memory](memory.md#what-goes-to-memory) page.
 
 The overall picture for all platforms is on the [Privacy and cost](privacy.md) page.
 
@@ -169,7 +171,7 @@ The command removes the generated Claude Code rules and skills and leaves hand-w
 /plugin uninstall archivist@archivist
 ```
 
-`uninstall` does not touch entries in external memory. If you need to remove them from there too, run `/archivist memory clear` before removing the plugin. The complete removal steps are described in [Uninstalling from a project](cli.md#uninstalling-from-a-project).
+`uninstall` does not touch entries in external memory. If you need to remove them from there too, call `/archivist:memory clear` before removing the plugin. The complete removal steps are described in [Uninstalling from a project](cli.md#uninstalling-from-a-project).
 
 ---
 

@@ -60,7 +60,8 @@ Archivist writes no codebase overviews and does not retell the documentation: th
    - decides what to apply immediately and what to send to [review](#reviewing-proposals).
 6. **Ledger.** What is applied is appended to `.archivist/ledger.jsonl`. The ledger is append-only: edits, confirmations and deprecations are written as new lines, and old lines do not change.
 7. **Views.** `INDEX.md`, ADRs and the platform's rules and skills are regenerated from the ledger. Do not edit them by hand: changes are overwritten on the next render.
-8. **Next session.** The agent gets the entries; see [How the agent gets knowledge](#how-the-agent-gets-knowledge).
+8. **The agent's memory.** If you allowed it, the agent carries new and changed entries to the memory connected to it and removes the deprecated ones from it; see [External memory](memory.md).
+9. **Next session.** The agent gets the entries; see [How the agent gets knowledge](#how-the-agent-gets-knowledge).
 
 A procedure is proposed only after a sequence of actions has repeated. The first time, analysis only remembers it as a candidate. Procedures from analysis always go through review, even if you add `procedure` to `apply.autoTypes`.
 
@@ -193,7 +194,7 @@ Almost all of this history is collected by Claude Code. In Codex, OpenCode and A
 - Writes to the knowledge base are protected by the `.archivist/.local/lock/` lock, so parallel sessions of different agents do not corrupt the ledger.
 - Each platform analyzes its own tasks under its own policy: Claude Code applies high-confidence entries itself; the others send everything to review. The queue is shared, and you can go through it from any platform.
 - Codex and Antigravity write procedures to the shared `.agents/skills/` directory. Running `uninstall` for one of them also deletes the other's procedures, and the other restores them at the start of its next session.
-- Only Claude Code syncs external memory. The other platforms get shared knowledge through `.archivist/`.
+- Each platform carries entries to the agent's memory itself: the consent and the books on what was sent are separate for each; see [External memory](memory.md).
 
 ## Working in a team
 
@@ -203,7 +204,7 @@ Almost all of this history is collected by Claude Code. In Codex, OpenCode and A
 - **Merge conflicts.**
   - In `ledger.jsonl`, keep the lines from both sides, then run `archivist render` and `archivist lint`.
   - The same `render` resolves conflicts in generated files: views are regenerated from the ledger.
-- **Settings.** `config.json` is shared by the team. Personal Claude Code settings — the choice of external memory and its keys — live in `/config` and do not go into git.
+- **Settings.** `config.json` is shared by the team. The consent to carry entries to the agent's memory is each person's own: it lives in `.archivist/.local/` and does not go into git.
 - **`gc --apply`.** The command decides based on the local usage history but writes to the shared ledger; see [Usage history](#usage-history).
 
 ---

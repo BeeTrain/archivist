@@ -9,7 +9,7 @@ Project settings live in `.archivist/config.json` and are shared by all platform
 - `archivist init` creates `.archivist/config.json` with the default values. If there is no file, the same values apply.
 - The file only needs the keys you changed. It is layered over the defaults: nested objects are merged, and lists are replaced as a whole.
 - If the JSON does not parse, Archivist silently works with the defaults. `archivist doctor` reports such an error.
-- You can commit the file: the settings are shared by the team. Personal Claude Code settings — the choice of external memory and its keys — are set in `/config` and do not go into git; see [External memory](memory.md).
+- You can commit the file: the settings are shared by the team. The consent to carry entries to the agent's memory is not part of it: it lives in `.archivist/.local/` and does not go into git; see [External memory](memory.md#consent).
 
 ## Shared keys
 
@@ -33,7 +33,7 @@ All four platforms read these keys.
 ### Rule files
 
 `rules.files: false` turns off the generation of `core.md`, the files for parts of the code and procedure skills. Files already generated are deleted on the next render, while `INDEX.md` and ADRs stay. What this changes for the agent:
-- In Claude Code, knowledge reaches the agent only through recall and external memory.
+- In Claude Code, knowledge reaches the agent only through recall and the agent's memory, if you allowed carry-over to it.
 - Codex, OpenCode and Antigravity still inject core into the session, and OpenCode also injects its selection of rules for the task's files: injection does not depend on this key.
 - Procedures as skills disappear on all platforms.
 
@@ -77,7 +77,7 @@ Where the usage comes from:
 | Platform | Keys | Where they are described |
 |---|---|---|
 | Claude Code | `analyzer.reflect`, `analyzer.forkMaxContextTokens`, `analyzer.curateModel`, `analyzer.maxRateLimitPercent`, `analyzer.useCredits`, `apply.*`, `review.promoteOnRepeat`, `report.*` | [Claude Code: settings](claude-code.md#settings) |
-| Claude Code, external memory | `memory.enabled`, `memory.project` and the personal fields in `/config` | [External memory](memory.md#commands-and-project-settings) |
+| All, external memory | `memory.enabled`, `memory.project` | [External memory](memory.md#project-settings) |
 | Codex | `codex.*` | [Codex: settings](codex.md#settings) |
 | OpenCode | `opencode.*` | [OpenCode: settings](opencode.md#settings) |
 | Antigravity | `antigravity.*` | [Antigravity: settings](antigravity.md#settings) |

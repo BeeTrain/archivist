@@ -10,7 +10,7 @@ Archivist 保存什么、把什么发送给谁，以及分析的成本：涵盖�
 - **知识保存在项目中**，是普通的 JSONL 和 Markdown 文件。其中哪些进入 git，由你决定。
 - **会话数据**（提示词、id、token 消耗、摘要）位于 `.archivist/.local/`，并自动从 git 中排除。在 Claude Code 中，过程日志在分析之前保存在项目之外的插件存储中。
 - **用于分析的材料**只发送给你已经在用的模型，而且只通过你的智能体的授权发送。Archivist 没有单独的 API 密钥。
-- **发送到外部记忆**的条目只来自 Claude Code：如果 OpenViking 插件已连接到会话，就发送到 OpenViking（默认的 `auto` 模式）；如果你在 `/config` 中选择了 mem0，就发送到那里。只有明确加入的项目，其条目才会发送到 mem0 云端。
+- **发送到外部记忆**的条目，由智能体用连接在它上面的记忆转存，而且只在你同意之后。这份记忆把数据存在哪里，Archivist 不知道，也不会去核实。
 - **敏感信息会被遮盖**，但这只能防止意外，并非保证。
 
 ## 本机存储的内容
@@ -27,7 +27,7 @@ Archivist 保存什么、把什么发送给谁，以及分析的成本：涵盖�
 | `skipped.jsonl` | 被拒绝的提议，避免再次提出同样的新增 | 全部 |
 | `procedure-candidates.jsonl` | 只出现过一次的操作序列 | 全部 |
 | `baseline.json` | 引入 Archivist 之前的会话指标 | Claude Code |
-| `memory-<store>.json` | 从这个项目副本发送到外部记忆的内容 | Claude Code |
+| `agent-memory.json` | 转存到智能体的记忆的同意，以及已发送条目的记账，每个平台各一份 | 全部 |
 | `codex/` | 带哈希 id 的 hooks 事件元数据；启用分析时还有任务摘要；队列和预算 | Codex |
 | `opencode/` | 清理后的请求和回复、工具目标、简短的错误信息和指标；队列和预算 | OpenCode |
 | `antigravity/` | 事件元数据；启用分析时还有任务摘要；队列和预算 | Antigravity |
@@ -39,7 +39,7 @@ Archivist 保存什么、把什么发送给谁，以及分析的成本：涵盖�
 - **Antigravity**：未启用分析时，只保存事件元数据。启用分析后，还会保存摘要；在 `Stop` 时，只从对话记录中截取智能体最后一条回复的简短片段。
 
 项目之外：
-- **Claude Code** 在插件存储（位于 Claude Code 的设置目录下）中保存当天的分析消耗、mod 日志，以及尚未分析的任务的过程日志：未经遮盖的提示词、智能体的回答（每轮最多 2000 个字符）和工具目标。任务的过程日志在分析完成或三次尝试失败后删除。插件的个人设置在 `/config` 中配置，mem0 密钥保存在系统钥匙串中。
+- **Claude Code** 在插件存储（位于 Claude Code 的设置目录下）中保存当天的分析消耗、mod 日志，以及尚未分析的任务的过程日志：未经遮盖的提示词、智能体的回答（每轮最多 2000 个字符）和工具目标。任务的过程日志在分析完成或三次尝试失败后删除。
 - **Antigravity** 在 `~/.gemini/antigravity/archivist-state.json` 中保存最多 30 个面板项目、最近的项目，以及最多 200 条会话 ID 哈希与项目的映射。设置 `"enabled": false` 后，hooks 只更新项目信息。
 
 Codex 的事件目前还没有轮转机制：请留意 `.archivist/.local/codex/` 的大小。
@@ -48,7 +48,7 @@ Codex 的事件目前还没有轮转机制：请留意 `.archivist/.local/codex/
 
 | 平台 | 时机 | 模型收到的内容 | 经由 |
 |---|---|---|---|
-| Claude Code | 非琐碎任务结束、会话空闲之后 | reflect：基于会话自身上下文的简短问题，或任务摘要；curate：reflect 的笔记、任务信号、最相关的账本条目，以及从外部记忆中找到的内容（如已启用） | Claude Code 会话的授权 |
+| Claude Code | 非琐碎任务结束、会话空闲之后 | reflect：基于会话自身上下文的简短问题，或任务摘要；curate：reflect 的笔记、任务信号、最相关的账本条目 | Claude Code 会话的授权 |
 | Codex | 仅在 `codex.enabled` 处于启用状态时 | 清理后的任务摘要和相关条目 | 使用 Codex CLI 授权的隔离 `codex exec` |
 | OpenCode | 默认进行，只要 `opencode.enabled` 处于启用状态 | 清理后的任务摘要和相关条目 | OpenCode 中配置的模型提供商 |
 | Antigravity | 仅在 `antigravity.enabled` 处于启用状态时 | 清理后的任务摘要和相关条目 | 已授权的 `agy` CLI |
@@ -59,13 +59,14 @@ Codex 的事件目前还没有轮转机制：请留意 `.archivist/.local/codex/
 
 ## 外部记忆
 
-只有 Claude Code 使用外部记忆。外部记忆收到的是清理后的条目和搜索查询，不包括报告和指标：
-- 只有你通过 `/archivist memory on` 命令或在 `/config` 中加入的项目，其条目和查询才会发送到 mem0 云端。
-- OpenViking 和自建 mem0 服务器会收到所有项目：它们是你自己的存储。
-- 自建 mem0 服务器通过 OpenAI 或 Gemini 计算 embedding，因此条目和查询的文本也会发送到那里。OpenViking 用其设置中的提供商计算查询的 embedding。
-- 在 `/config` 中选择 `off`，或在项目中设置 `memory.enabled: false`，即可关闭同步和读取。
+Archivist 不连接记忆系统。条目由智能体用连接在它上面的记忆转存，四个平台中的任何一个都是如此：
+- 第一次保存之前，智能体会问一次是否同意，并说出这份记忆的名称。在回答不是“是”之前，没有任何 `archivist memory` 命令会向智能体提供条目文本。
+- 发送到记忆的是条目的文本和署名。报告、指标、提示词和回答不会发送到记忆。
+- 条目最终放在哪里，由智能体的记忆决定。如果它是云端的，在你回答“是”之后，项目的条目会发送到这个云端。Archivist 不知道这一点，也不会去核实。
+- 如果记忆是后来接入的或已更换，请调用 `memory` 技能：智能体会重新询问同意。
+- 项目中的转存由 `memory.enabled: false` 关闭。回答“否”会在你的项目副本中关闭它。
 
-具体发送什么、发送到哪里，见[外部记忆](memory.md#发送到记忆的内容)页面。
+具体发送什么，以及 Archivist 不保证什么，见[外部记忆](memory.md#发送到记忆的内容)页面。
 
 ## 敏感信息与排除的文件
 

@@ -94,7 +94,7 @@ Archivist 不写代码库概览，也不复述文档：只记录智能体无法�
 | 审核 | 高置信度的内容直接应用 | 全部进入审核 | 全部进入审核 | 全部进入审核 |
 | 界面 | 状态栏、toast、`/archivist` 报告 | 聊天旁的面板 | 📚 指示器和 Desktop 中的面板 | MCP App 面板 |
 
-所有平台都需要 Node.js ≥ 20。只有 Claude Code 支持外部记忆（OpenViking、mem0）。
+所有平台都需要 Node.js ≥ 20。条目由智能体转存到连接在它上面的记忆中：这在全部四个平台上都能用。
 
 ## 安装
 
@@ -187,7 +187,7 @@ Each in full, with its reasons: `.archivist/decisions/ADR-NNNN-*.md`.
 | [Claude Code](docs/zh-CN/claude-code.md) · [Codex](docs/zh-CN/codex.md) · [OpenCode](docs/zh-CN/opencode.md) · [Antigravity](docs/zh-CN/antigravity.md) | 各平台的安装、命令、界面和设置 |
 | [通用 CLI](docs/zh-CN/cli.md) | `archivist` 命令及其适用范围 |
 | [设置](docs/zh-CN/configuration.md) | `.archivist/config.json`、预算和限额 |
-| [外部记忆](docs/zh-CN/memory.md) | Claude Code 中的 OpenViking 和 mem0 |
+| [外部记忆](docs/zh-CN/memory.md) | 智能体如何把条目转存到连接在它上面的记忆中，以及同意与命令 |
 | [隐私与成本](docs/zh-CN/privacy.md) | 本机存储什么、发送给模型什么、花费多少 |
 | [开发](docs/zh-CN/development.md) | 构建、测试、仓库结构 |
 
@@ -196,7 +196,7 @@ Each in full, with its reasons: `.archivist/decisions/ADR-NNNN-*.md`.
 <details>
 <summary><b>需要 API 密钥吗？要花多少钱？</b></summary>
 
-分析不需要单独的密钥：它通过你的智能体的授权进行，即 Claude Code 会话、Codex CLI、OpenCode 中的模型提供商或 `agy` CLI。分析会消耗你账号的额度，或按提供商的价格计费。只有在你选择 mem0 作为外部记忆时，才需要为它提供单独的密钥。
+分析不需要单独的密钥：它通过你的智能体的授权进行，即 Claude Code 会话、Codex CLI、OpenCode 中的模型提供商或 `agy` CLI。分析会消耗你账号的额度，或按提供商的价格计费。Archivist 不连接记忆系统，所以它们也不需要密钥。
 - 分析会跳过琐碎的任务。
 - 消耗受每日预算限制。
 - 在 Codex 和 Antigravity 中，分析默认关闭。
@@ -207,7 +207,7 @@ Each in full, with its reasons: `.archivist/decisions/ADR-NNNN-*.md`.
 <details>
 <summary><b>哪些数据会离开我的机器？</b></summary>
 
-发送给模型的只有用于分析的材料，而且只通过你的智能体发送。没有遥测。条目只在 Claude Code 中才会发送到外部记忆：OpenViking 插件已连接时发送到 OpenViking，你选择了 mem0 时则发送到那里。只有你明确加入的项目才会发送到 mem0 云端。见[隐私与成本](docs/zh-CN/privacy.md)。
+发送给模型的只有用于分析的材料，而且只通过你的智能体发送。没有遥测。条目由智能体转存到连接在它上面的外部记忆中，而且只在你同意之后。Archivist 不知道这份记忆把数据存在哪里。见[隐私与成本](docs/zh-CN/privacy.md)。
 </details>
 
 <details>
@@ -243,7 +243,7 @@ CLAUDE.md 和 AGENTS.md 是手写的。Archivist 是对它们的补充：
 - 让规则保持在预算之内；
 - 弃用已经过时的内容。
 
-记忆插件保存的是会话历史或从中提取的事实。Archivist 只保存项目的命令、陷阱、决策和流程，在 Claude Code 中还可以把它们同时写入 OpenViking 或 mem0。
+记忆插件保存的是会话历史或从中提取的事实。Archivist 只保存项目的命令、陷阱、决策和流程，经你同意后，智能体还会把它们转存到连接在它上面的记忆中，例如 OpenViking 或 mem0。
 </details>
 
 <details>
@@ -256,12 +256,13 @@ CLAUDE.md 和 AGENTS.md 是手写的。Archivist 是对它们的补充：
 
 当前版本见上方徽章，变更历史见 [CHANGELOG.md](CHANGELOG.md)（俄语）。
 
-- **Claude Code** 的支持最完整：自动应用高置信度条目、任务指标以及与 baseline 的对比、外部记忆。
-- **Codex、OpenCode 和 Antigravity** 会把所有分析结果送交审核。这些平台暂不支持与 baseline 的对比和外部记忆。
+- **Claude Code** 的支持最完整：自动应用高置信度条目、任务指标以及与 baseline 的对比。
+- **Codex、OpenCode 和 Antigravity** 会把所有分析结果送交审核。这些平台暂不支持与 baseline 的对比。
+- **转存到智能体的记忆** 在全部四个平台上都能用，但执行它的是模型：送达和逐字不变都不能保证，见[外部记忆](docs/zh-CN/memory.md#archivist-不保证的事项)。
 - OpenCode 的 GUI API 尚属实验性质，构建已在 OpenCode 2.2.5 上验证。
 - 面板界面目前只有俄语版。
 
-计划中的工作包括从外部记忆接收修改：如果其他智能体修改了某个记忆项，会话启动时这项修改会作为提议进入审核。之后是接入新的记忆系统：Hindsight、supermemory，再往后是 basic-memory 和 MemPalace（[详情](docs/zh-CN/memory.md#计划)）。[PLAN.md](PLAN.md)（俄语）中还描述了 Gemini CLI 和 Cursor 的适配器、多个项目共享的知识层，以及用于 `recall` 的 MCP 服务器。
+[PLAN.md](PLAN.md)（俄语）中描述了 Gemini CLI 和 Cursor 的适配器、多个项目共享的知识层，以及用于 `recall` 的 MCP 服务器。
 
 ## 参与贡献
 

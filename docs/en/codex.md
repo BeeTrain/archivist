@@ -40,6 +40,7 @@ Platform documentation: [packaging and local marketplaces](https://developers.op
 
 - Hooks: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`.
 - At `SessionStart`, the plugin rebuilds the views and passes a short core context to the agent.
+- If you allowed saving knowledge to the agent's memory and something is waiting to be carried, `SessionStart` adds one line `Archivist memory: …` after core; see [External memory](memory.md).
 - Entries tied to paths are available through the `recall` skill. Their glob frontmatter is stored as metadata; Codex has no automatic loading by glob.
 - Codex views live in `.archivist/codex/rules/`, and procedures in `.agents/skills/archivist-*/`. That directory is shared with Antigravity. Claude Code views are updated by its own adapter, and Codex does not delete them.
 - Without analysis, hooks save only event metadata. With analysis on, they also save a limited digest: requests, final replies, tool targets and short errors. Codex transcripts are not read.
@@ -57,10 +58,11 @@ Ask the agent to invoke a skill by name:
 |---|---|
 | `setup` | project preparation and diagnostics |
 | `panel` | a live panel with entries, search, the review queue and the analysis state |
-| `recall` | search for knowledge before exploring the project |
+| `recall` | search for knowledge before exploring the project using the local ledger |
 | `remember` | save a command or gotcha |
 | `decide` | record a decision as an ADR |
 | `triage` | check and process proposals; get the user's approval for decisions and removals |
+| `memory` | carry entries to the memory connected to the agent; `retry` takes the deferred ones, `clear` removes what was saved |
 | `collection` | check event collection and analysis, save knowledge from the current chat |
 
 `/archivist …` commands are not registered in the Codex chat: operations on the knowledge base go through skills and the CLI. The Codex package has its own commands:
@@ -184,7 +186,7 @@ Diagnostic events stay on the machine. With analysis explicitly enabled, the san
 
 - The package validator checks structure and paths but does not replace loading the plugin in the Codex client. The live installation and real payloads of the installed version have to be checked when you install it.
 - The payload format can differ between clients. How complete the digest is depends on the fields that hooks pass. Subagent results and the contents of nested tool calls are not reconstructed automatically.
-- Codex has no session comparison with the baseline and no external memory sync.
+- Codex has no session comparison with the baseline.
 - The panel only displays data; proposals are processed through `triage`.
 
 ## Uninstall

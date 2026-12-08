@@ -41,6 +41,8 @@ If it is empty, say so in one line and stop.
 
 5. Finish with one short summary: how many you applied and skipped (and the main reason for skipping), and what waits for the user.
 
+6. Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `memory` skill before you finish.
+
 Change the knowledge base only through these commands: never edit `.archivist/` or `.archivist/codex/rules/` by hand.
 
 Resolve the installed plugin root from this skill’s location (two directories above its folder). Use that absolute path if PLUGIN_ROOT is not present in the shell. Do not guess the cache path.

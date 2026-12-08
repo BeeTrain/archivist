@@ -10,7 +10,7 @@ This page describes what Archivist stores, what it passes on and to whom, and wh
 - **Knowledge is stored in the project** as ordinary files, JSONL and Markdown. You decide which of them go into git.
 - **Session data** — prompts, ids, token usage, digests — lives in `.archivist/.local/` and is automatically excluded from git. In Claude Code, the activity log stays outside the project, in the plugin storage, until analysis.
 - **Material for analysis** goes only to the model you already use, and only under your agent's sign-in. Archivist has no API key of its own.
-- **Entries go to external memory** only in Claude Code: to OpenViking if its plugin is connected to the session (the default `auto` mode), or to mem0 if you chose it in `/config`. They go to the mem0 cloud only for explicitly enabled projects.
+- **Entries go to external memory** carried by the agent, whichever memory is connected to it, and only after your consent. Archivist does not know where this memory stores data and does not check it.
 - **Secrets are masked**, but this guards against accidents and is not a guarantee.
 
 ## What is stored on your machine
@@ -27,7 +27,7 @@ Everything else lives in `.archivist/.local/`, on this machine only. The very fi
 | `skipped.jsonl` | rejected proposals, so that such additions are not proposed again | all |
 | `procedure-candidates.jsonl` | action sequences seen once | all |
 | `baseline.json` | session metrics from before Archivist | Claude Code |
-| `memory-<store>.json` | what was sent to external memory from this copy of the project | Claude Code |
+| `agent-memory.json` | the consent to carry entries to the agent's memory and the books on what was sent, separately for each platform | all |
 | `codex/` | hook event metadata with hashed ids; with analysis on, task digests; the queue and budget | Codex |
 | `opencode/` | sanitized requests and replies, tool targets, short errors and metrics; the queue and budget | OpenCode |
 | `antigravity/` | event metadata; with analysis on, task digests; the queue and budget | Antigravity |
@@ -39,7 +39,7 @@ What is collected during a task:
 - **Antigravity.** Without analysis, only event metadata is saved. With analysis, a digest is added, and at `Stop` only a short fragment of the agent's last reply is taken from the transcript.
 
 Outside the project:
-- **Claude Code** keeps in the plugin storage, in the Claude Code settings directory, the day's analysis spending, the mod log and the activity log of tasks not yet analyzed: unmasked prompts, agent answers of up to 2000 characters per turn and tool targets. A task's log is deleted after analysis or after three failed attempts. The plugin's personal settings are set in `/config`, and the mem0 key is kept in the system keychain.
+- **Claude Code** keeps in the plugin storage, in the Claude Code settings directory, the day's analysis spending, the mod log and the activity log of tasks not yet analyzed: unmasked prompts, agent answers of up to 2000 characters per turn and tool targets. A task's log is deleted after analysis or after three failed attempts.
 - **Antigravity** stores up to 30 panel projects, the last project and up to 200 hashed conversation-to-project mappings in `~/.gemini/antigravity/archivist-state.json`. With `"enabled": false`, hooks update only project information.
 
 Codex events have no rotation yet: keep an eye on the size of `.archivist/.local/codex/`.
@@ -48,7 +48,7 @@ Codex events have no rotation yet: keep an eye on the size of `.archivist/.local
 
 | Platform | When | What the model gets | Through |
 |---|---|---|---|
-| Claude Code | after a non-trivial task, when the session has gone quiet | reflect: a short question on top of the session's own context, or a task digest; curate: the reflect notes, task signals, the most relevant ledger entries and what was found in external memory, if it is on | the Claude Code session's sign-in |
+| Claude Code | after a non-trivial task, when the session has gone quiet | reflect: a short question on top of the session's own context, or a task digest; curate: the reflect notes, task signals and the most relevant ledger entries | the Claude Code session's sign-in |
 | Codex | only with `codex.enabled` | the sanitized task digest and relevant entries | an isolated `codex exec` under the Codex CLI sign-in |
 | OpenCode | by default, while `opencode.enabled` is on | the sanitized task digest and relevant entries | the model provider configured in OpenCode |
 | Antigravity | only with `antigravity.enabled` | the sanitized task digest and relevant entries | the signed-in `agy` CLI |
@@ -59,13 +59,14 @@ Codex events have no rotation yet: keep an eye on the size of `.archivist/.local
 
 ## External memory
 
-Only Claude Code uses external memory. External memory gets sanitized entries and search queries, but not reports or metrics:
-- Entries and queries go to the mem0 cloud only for projects you enabled with `/archivist memory on` or in `/config`.
-- OpenViking and your own mem0 server get all projects: that is your own storage.
-- Your own mem0 server computes embeddings through OpenAI or Gemini, so the text of entries and queries reaches them too. OpenViking computes the query embedding with the provider from its own settings.
-- The `off` option in `/config` or the `memory.enabled: false` key in the project turns off sync and reading.
+Archivist does not connect to memory systems. The agent carries entries to the memory connected to it, on any of the four platforms:
+- Before the first save the agent asks for consent once and names the memory. Until the answer is "yes", no `archivist memory` command gives the agent the text of entries.
+- The text of entries with a signature goes to memory. Reports, metrics, prompts and replies do not go there.
+- The agent's memory decides where the entries go. If it is a cloud memory, after your "yes" the project's entries go to that cloud. Archivist does not know this and does not check it.
+- If memory was connected later or changed, call the `memory` skill: the agent will ask for consent again.
+- The `memory.enabled: false` key turns carry-over off in the project. The answer "no" turns it off in your copy of the project.
 
-For exactly what goes where, see the [External memory](memory.md#what-goes-to-memory) page.
+For exactly what goes and what Archivist does not guarantee, see the [External memory](memory.md#what-goes-to-memory) page.
 
 ## Secrets and excluded files
 

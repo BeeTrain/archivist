@@ -40,4 +40,6 @@ If it is empty, say so in one line and stop.
 
 5. Finish with one short summary: how many you applied and skipped (and the main reason for skipping), and what waits for the user.
 
+6. Last: if the output of an Archivist command above ended with a line starting "Archivist memory:", run the `archivist:memory` skill before you finish.
+
 Change the knowledge base only through these commands: never edit `.archivist/` or `.claude/rules/archivist/` by hand.

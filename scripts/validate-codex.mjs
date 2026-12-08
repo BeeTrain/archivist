@@ -17,7 +17,7 @@ const hooks = JSON.parse(await readFile(resolve(root, manifest.hooks), "utf8"));
 for (const event of ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt", "SessionEnd"]) {
   if (!hooks.hooks[event]?.length) throw new Error(`Missing ${event}`);
 }
-for (const name of ["setup", "remember", "decide", "triage", "recall", "collection", "panel"]) {
+for (const name of ["setup", "remember", "decide", "triage", "recall", "memory", "collection", "panel"]) {
   const skill = await readFile(resolve(root, "skills", name, "SKILL.md"), "utf8");
   if (!skill.startsWith(`---\nname: ${name}\n`) || !skill.includes("description:")) throw new Error(`Invalid skill ${name}`);
   if (skill.includes("CLAUDE_PLUGIN_ROOT")) throw new Error(`Claude path in ${name}`);
