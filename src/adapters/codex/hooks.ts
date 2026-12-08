@@ -5,7 +5,7 @@ import { loadConfig } from "../../core/config.js";
 import { loadState } from "../../core/ledger.js";
 import { renderAll, renderCore } from "../../core/render.js";
 import { isExcluded } from "../../core/privacy.js";
-import { nodeIo, findRoot, memorySeed } from "../../cli/node-io.js";
+import { nodeIo, findRoot } from "../../cli/node-io.js";
 import { memoryReminder } from "../../core/memory.js";
 import { withLock } from "../../core/lock.js";
 import { captureTask } from "./queue.js";
@@ -68,7 +68,7 @@ export const handleHook = async (input: Record<string, unknown>): Promise<Record
       const result = await renderAll(io, state.entries, config);
       return renderCore([...state.entries.values()], config, result.stale);
     });
-    const reminder = await memoryReminder(io, "start", memorySeed(io.root));
+    const reminder = await memoryReminder(io, "start");
     return {
       hookSpecificOutput: {
         hookEventName: "SessionStart",

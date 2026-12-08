@@ -10,17 +10,6 @@ const stateOf = (root: string, block: object) => ({ [`${root}/${MEMORY_STATE}`]:
 const allowed = stateOf("/proj", { consent: "yes", memory: "openviking", sent: {}, deferred: {} });
 const reminder = "Archivist memory: 1 entry is waiting. Run the Archivist memory skill to carry it to the memory connected to this agent.";
 const others = async () => ({ additionalContext: ["other"] });
-const gitIn =
-  (top: string, main: string) =>
-  (args: string[]): string | undefined =>
-    args.includes("--show-toplevel")
-      ? `${top}\n`
-      : args.includes("--git-common-dir")
-        ? `${main}/.git\n`
-        : args[0] === "worktree"
-          ? `worktree ${main}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${top}\nHEAD 2222222\nbranch refs/heads/topic\n`
-          : undefined;
-
 describe("memory in the Claude Code mod", () => {
   it("adds the reminder to what the session start gives the agent", async () => {
     const { fire } = await loadMod({ ...ledger, ...allowed });
@@ -46,34 +35,10 @@ describe("memory in the Claude Code mod", () => {
     expect(text.split("\n").at(-1)).toBe("Carrying entries to memory is the agent's job: run the archivist:memory skill.");
   });
 
-  it("takes the consent from the main checkout in a new worktree", async () => {
-    const main = stateOf("/main", { consent: "yes", memory: "openviking", sent: { "gk-1": ts }, deferred: {} });
-    const { fire } = await loadMod({ ...ledger, ...main }, gitIn("/proj", "/main"));
-    await fire("session.start", {});
-    const { text } = (await fire("command.run", { args: "memory" })) as { text: string };
-    expect(text).toContain('Consent: yes, memory "openviking"');
-    expect(text).toContain("In memory: 1 · waiting: 0");
-  });
-
-  it("takes nothing from the repository's root for a project nested in it", async () => {
-    const outer = stateOf("/outer", { consent: "yes", memory: "openviking", sent: {}, deferred: {} });
-    const { fire } = await loadMod({ ...ledger, ...outer }, gitIn("/outer", "/outer"));
-    await fire("session.start", {});
-    const { text } = (await fire("command.run", { args: "memory" })) as { text: string };
-    expect(text).toContain("Consent: not asked");
-  });
-
-  it("asks git for the main checkout once", async () => {
-    let asked = 0;
-    const answers = gitIn("/proj", "/main");
-    const { fire } = await loadMod(ledger, (args) => {
-      asked += args[0] === "worktree" ? 1 : 0;
-      return answers(args);
-    });
-    await fire("session.start", {});
-    await fire("command.run", { args: "memory" });
-    await fire("classic.SessionStart", { source: "startup" }, others);
-    expect(asked).toBe(1);
+  it("requires consent in the current checkout even if the primary checkout has allowed syncing", async () => {
+    const main = stateOf("/main", { consent: "yes", memory: "openviking", sent: {}, deferred: {} });
+    const { fire } = await loadMod({ ...ledger, ...main });
+    expect(await fire("classic.SessionStart", { source: "startup" }, others)).toEqual({ additionalContext: ["other"] });
   });
 
   it("draws the status line and answers on a machine where git cannot start", async () => {
@@ -85,17 +50,6 @@ describe("memory in the Claude Code mod", () => {
     expect(await fire("classic.SessionStart", { source: "startup" }, others)).toEqual({ additionalContext: ["other"] });
     const { text } = (await fire("command.run", { args: "memory" })) as { text: string };
     expect(text).toContain("Consent: not asked");
-  });
-
-  it("draws the status line when the main checkout cannot be read", async () => {
-    const { fire, statuses, $ } = await loadMod(ledger, gitIn("/proj", "/main"));
-    const exists = $.fs.exists;
-    $.fs.exists = async (path: string) => {
-      if (path.startsWith("/main")) throw new Error("outside the session");
-      return exists(path);
-    };
-    await fire("session.start", {});
-    expect(statuses.at(-1)).toBe("📚 1 entries");
   });
 
   it("counts what waits for memory in the status line", async () => {

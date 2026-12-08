@@ -1,6 +1,6 @@
 import { mkdir, open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { findRoot, memorySeed, nodeIo } from "../../cli/node-io.js";
+import { findRoot, nodeIo } from "../../cli/node-io.js";
 import { loadConfig } from "../../core/config.js";
 import { relPath } from "../../core/io.js";
 import { loadState } from "../../core/ledger.js";
@@ -117,7 +117,7 @@ export const handleHook = async (input: Record<string, unknown>): Promise<Record
       return renderCore([...state.entries.values()], config, result.stale, await loadUsage(io));
     });
     if (!text) return {};
-    const reminder = await memoryReminder(io, "start", memorySeed(io.root));
+    const reminder = await memoryReminder(io, "start");
     return {
       injectSteps: [
         {

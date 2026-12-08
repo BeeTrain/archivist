@@ -58,7 +58,7 @@ Ask the agent to invoke a skill by name:
 |---|---|
 | `setup` | project preparation and diagnostics |
 | `panel` | a live panel with entries, search, the review queue and the analysis state |
-| `recall` | search for knowledge before exploring the project; after the ledger, the agent searches for the same words in the connected memory |
+| `recall` | search for knowledge before exploring the project using the local ledger |
 | `remember` | save a command or gotcha |
 | `decide` | record a decision as an ADR |
 | `triage` | check and process proposals; get the user's approval for decisions and removals |

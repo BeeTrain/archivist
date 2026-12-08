@@ -17,7 +17,7 @@ Without connected memory Archivist works as before: knowledge reaches the agent 
 ## How it works
 
 1. Archivist computes two lists from the ledger: what to save and what to remove.
-2. The agent gets them with `archivist memory pending --json`, at most 20 items per call.
+2. After consent and a connection check, the agent gets up to 20 items per call with `archivist memory pending --json --memory <name>`.
 3. The agent saves and deletes the items with its memory tool.
 4. The agent reports what was done with `archivist memory done` and `archivist memory skip`.
 
@@ -51,7 +51,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 
 ## Consent
 
-Before the first save the agent asks once whether to save the project's knowledge to memory, and names the memory. The question is asked separately for each copy of the project and each platform, and only when you are already working with Archivist: after `triage`, `remember`, `decide`, or on a direct call of the `memory` skill. A new git worktree takes the answer from the main copy of the project.
+Before the first save the agent asks once whether to save the project's knowledge to memory, and names the memory. The question is asked separately for each copy of the project and each platform, and only when you are already working with Archivist: after `triage`, `remember`, `decide`, or on a direct call of the `memory` skill. Each git worktree keeps its own consent and transfer records.
 
 | State | How it is reached | What the agent gets |
 |---|---|---|
@@ -60,7 +60,7 @@ Before the first save the agent asks once whether to save the project's knowledg
 | no | `archivist memory deny`, `archivist memory clear` | nothing except the cleanup list |
 | no memory | `archivist memory none` | nothing |
 
-- **Consent is tied to the memory name** as the agent sees it: the name of the MCP server or plugin. If the agent is about to write to memory with a different name, it asks again. After consent to a new memory the books on what was sent start over, because the new memory does not have these items. The case of letters in the name does not matter.
+- **Consent is tied to the memory name** as the agent sees it: the name of the MCP server or plugin. If the agent is about to write to memory with a different name, it asks again. After consent to a new memory the books on what was sent start over, because the new memory does not have these items. The name is case-sensitive.
 - **After "no" and "no memory" there are no reminders.** To return to the question, call the `memory` skill yourself.
 - **"No" after "yes" deletes nothing.** `archivist memory status` shows how many entries are left in memory. `clear` removes them.
 
@@ -85,7 +85,7 @@ In Claude Code, entries applied by the background analysis go to memory later: a
 | Command | What it does |
 |---|---|
 | `archivist memory`, `archivist memory status` | whether carry-over is on in the project, the consent and memory name, how many entries are in memory, waiting, to remove and deferred |
-| `archivist memory pending [--json] [--retry]` | work for the agent: the consent, the memory name, the "save" list with key and text, the "remove" list with key and title, how many are waiting beyond the batch |
+| `archivist memory pending [--memory <name>] [--json] [--retry]` | consent, memory name, and counts. A matching name also returns a batch of entries to save and keys and signatures for removals |
 | `archivist memory done <mark…>` | mark what was done |
 | `archivist memory skip <mark…>` | defer what the memory tool cannot do |
 | `archivist memory allow --memory <name>` | record the consent and the memory name |
@@ -93,10 +93,10 @@ In Claude Code, entries applied by the background analysis go to memory later: a
 | `archivist memory none` | record that no memory is connected to the agent |
 | `archivist memory clear` | record a refusal and start the cleanup |
 
-- **Mark.** Each item in `pending` carries a mark: `<id>@<updated>` for a save, `<id>@removed` for a deletion. `done` and `skip` accept only marks. `done` counts a save mark if the entry is active and has not changed since it was handed out. If the entry managed to change, the mark is rejected and the entry comes again, with the new text.
-- **Before consent.** While the consent is not "yes", the "save" list is empty: `pending` reports only the number of waiting entries.
+- **Mark.** Copy the `mark` from `pending` verbatim. It applies to the same checkout, platform, and consent. If a confirmed save is now out of date or retired, Archivist tracks the old copy and queues an update or removal. If consent changes after an external operation but before `done`, Archivist accounts for the result for that same destination. A late save can still be cleaned up, and a late removal puts an active entry back in the save queue if consent was renewed.
+- **Name and consent check.** Without `--memory` or when the name differs, `pending` returns metadata only. Save text requires consent. Cleanup keys are available for the named memory only.
 - **`--retry`** returns the deferred entries to the lists.
-- **Cleanup.** After `clear`, `pending` gives all sent entries in the "remove" list, in batches, only keys and titles. An entry leaves the books on `done` or `skip`. The cleanup ends when no sent entries are left. A repeated `clear` continues an interrupted cleanup.
+- **Cleanup.** After `clear`, call `pending` with the matching `--memory` to get keys, signatures and known versions for both confirmed and issued saves. This lets the agent check possible copies after a lost acknowledgment. The agent leaves newer external versions in place, such as versions written by another checkout. `done` takes a removed entry out of the inventory. `skip` defers the removal and keeps it tracked. A repeated `clear` retries deferred removals.
 - **Skill.** `memory` without an argument carries one batch. With the argument `retry` it takes the deferred entries too, with the argument `clear` it removes everything saved from memory and goes through all batches to the end.
 - **In Claude Code** the command `/archivist memory` shows the same status. The skill is called as `/archivist:memory`.
 
@@ -106,7 +106,7 @@ The commands `allow`, `deny`, `none` and `clear` record the person's answer. The
 
 - The text of entries goes to memory: title, content, reason, scope and signature. Secrets are masked earlier, when written to the ledger.
 - Reports, metrics, prompts and replies do not go to memory.
-- Archivist does not access memory and sends no queries to it. The agent composes the queries when it looks for an existing item or runs `recall`.
+- Archivist does not access memory and sends no queries to it. The agent composes the queries when it looks for an existing item during transfer or cleanup.
 - While the consent is not "yes", no `archivist memory` command gives the agent the text of entries.
 
 ## What Archivist does not guarantee
@@ -115,9 +115,9 @@ The model carries the entries, not code, so the guarantees are weaker than with 
 
 - **Delivery.** If the agent did not run the skill, the entries wait. `archivist memory status` and `archivist health` show how many.
 - **Verbatim text.** The skill requires saving the text word for word and turning off fact extraction, but the model and its memory tool carry this out.
-- **Deletion.** If the memory tool cannot delete, the entry is deferred and stays in memory.
+- **Deletion.** If the memory tool cannot delete, the entry is deferred and stays in memory. Cleanup checks external memory as it exists at the time of the lookup. A save already in flight can finish later. If its acknowledgment is lost, check memory again after other transfer sessions have finished.
 - **Storage location.** The agent's memory decides where the entries go. If cloud memory is connected to the agent, after your "yes" the project's entries go to that cloud. Archivist does not know where the memory stores data and does not check this.
-- **Reading during analysis.** The curator does not read memory: background analysis does not check against what is in it. `/archivist recall` in Claude Code searches only the ledger. The `recall` skills in Codex, OpenCode and Antigravity ask the agent to search for the same words in the connected memory too.
+- **Reading.** Background analysis and `recall` use local Archivist data. `recall` search queries stay local.
 - **The way back.** Edits that other agents made in memory do not return to the ledger.
 
 ## If memory was connected later or changed
@@ -150,8 +150,8 @@ In `.archivist/config.json`:
 }
 ```
 
-- **`memory.enabled`**: `false` turns carry-over off in this project for everyone who cloned it. `pending` then answers with the reason and empty lists, and after `clear` with the reason and the cleanup list. There are no reminder lines. The commands `allow`, `deny`, `none` and `clear` keep working, so that you can answer the question and clean up memory. The default is `true`: the consent protects from carry-over without your knowledge.
-- **`memory.project`**: the project name in keys and the signature. `auto` takes the `origin` address, and without a remote `local/<folder name>`. Set the name explicitly if the clones have different `origin` addresses.
+- **`memory.enabled`**: `false` turns carry-over off in this checkout. `pending` then answers with the reason and empty lists, and after `clear` with the reason and the cleanup list. There are no reminder lines. The commands `allow`, `deny`, `none` and `clear` keep working, so that you can answer the question and clean up memory. The default is `true`: the consent protects from carry-over without your knowledge.
+- **`memory.project`** sets the project name in keys and signatures. `auto` uses `origin`, or `local/<folder>` without a remote. The approved destination keeps its existing project name so its copies can still be found and removed. To change it, clear the entries under the old keys and allow transfers again.
 - **`enabled: false`** turns Archivist off in the project entirely, together with carry-over to memory.
 
 ---

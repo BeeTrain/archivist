@@ -58,7 +58,7 @@ codex plugin add archivist-codex@archivist
 |---|---|
 | `setup` | 准备项目并运行诊断 |
 | `panel` | 实时面板，包含条目、搜索、审核队列和分析状态 |
-| `recall` | 在探索项目之前查找知识；查完账本后，智能体会用同样的词在连接的记忆中也搜索一遍 |
+| `recall` | 在探索项目之前查找知识，使用本地账本 |
 | `remember` | 保存命令或陷阱 |
 | `decide` | 以 ADR 形式记录决策 |
 | `triage` | 检查并处理提议；决策和删除需与用户确认 |

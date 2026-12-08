@@ -53,7 +53,7 @@ ln -s /absolute/path/to/archivist/plugin-antigravity ~/.gemini/config/plugins/ar
 |---|---|
 | `archivist-setup` | 准备项目、记录命令、运行 `doctor`，并为面板登记项目 |
 | `archivist-panel` | 在 Antigravity 的右侧辅助面板中打开实时面板 |
-| `archivist-recall` | 在探索项目之前查找知识；查完账本后，智能体会用同样的词在连接的记忆中也搜索一遍 |
+| `archivist-recall` | 在探索项目之前查找知识，使用本地账本 |
 | `archivist-remember` | 保存准确的命令或不明显的陷阱 |
 | `archivist-decide` | 以 ADR 形式记录已商定的决策 |
 | `archivist-triage` | 检查并处理提议；决策和删除需与用户确认 |

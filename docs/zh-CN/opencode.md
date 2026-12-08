@@ -99,7 +99,7 @@ Desktop 从其后台服务器的插件中加载界面部分。如果只在项目
 
 | 技能 | 作用 |
 |---|---|
-| `archivist-recall` | 在探索项目之前查找知识；查完账本后，智能体会用同样的词在连接的记忆中也搜索一遍 |
+| `archivist-recall` | 在探索项目之前查找知识，使用本地账本 |
 | `archivist-remember` | 保存准确的命令或不明显的陷阱 |
 | `archivist-decide` | 以 ADR 形式记录已商定的决策及其原因 |
 | `archivist-triage` | 对照代码检查技术性提议；决策和删除需与用户确认 |

@@ -17,7 +17,7 @@ Archivist 自己不会连接记忆系统。项目条目由智能体用连接到�
 ## 工作方式
 
 1. Archivist 根据账本算出两个列表：要保存的和要移除的。
-2. 智能体用命令 `archivist memory pending --json` 获取它们，每次调用最多 20 项。
+2. 用户同意且智能体核实连接后，用 `archivist memory pending --json --memory <名称>` 获取待处理项，每次最多 20 项。
 3. 智能体用自己的记忆工具保存和删除这些项。
 4. 智能体用命令 `archivist memory done` 和 `archivist memory skip` 报告做了什么。
 
@@ -51,7 +51,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 
 ## 同意
 
-第一次保存之前，智能体会问一次是否把项目知识保存到记忆中，并说出这份记忆的名称。每个项目副本、每个平台各问一次，而且只在你已经在使用 Archivist 时才问：在 `triage`、`remember`、`decide` 之后，或直接调用 `memory` 技能时。新的 git worktree 沿用主项目副本的回答。
+第一次保存之前，智能体会问一次是否把项目知识保存到记忆中，并说出这份记忆的名称。每个项目副本、每个平台各问一次，而且只在你已经在使用 Archivist 时才问：在 `triage`、`remember`、`decide` 之后，或直接调用 `memory` 技能时。每个 git worktree 分别保存同意状态和转存记录。
 
 | 状态 | 如何进入 | 智能体得到什么 |
 |---|---|---|
@@ -60,7 +60,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 | 否 | `archivist memory deny`、`archivist memory clear` | 除清理列表外什么都没有 |
 | 没有记忆 | `archivist memory none` | 什么都没有 |
 
-- **同意与记忆名称绑定**，名称取智能体所见：即 MCP 服务器或插件的名称。如果智能体要写入另一个名称的记忆，它会再问一次。同意新的记忆之后，已发送条目的记账会重新开始，因为新记忆里没有这些项。名称不区分大小写。
+- **同意与记忆名称绑定**，名称取智能体所见：即 MCP 服务器或插件的名称。如果智能体要写入另一个名称的记忆，它会再问一次。同意新的记忆之后，已发送条目的记账会重新开始，因为新记忆里没有这些项。名称区分大小写。
 - **回答“否”和“没有记忆”之后不再有提醒。** 想重新回到这个问题，请自己调用 `memory` 技能。
 - **在“是”之后改为“否”不会删除任何东西。** `archivist memory status` 会显示记忆中还剩多少条目。要移除它们，用 `clear`。
 
@@ -85,7 +85,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 | 命令 | 作用 |
 |---|---|
 | `archivist memory`、`archivist memory status` | 项目是否启用转存、同意与记忆名称、记忆中有多少条目、多少在等待、多少需要移除、多少已推迟 |
-| `archivist memory pending [--json] [--retry]` | 给智能体的工作：同意、记忆名称、带键和文本的“要保存”列表、带键和标题的“要移除”列表、超出批次后还有多少在等待 |
+| `archivist memory pending [--memory <名称>] [--json] [--retry]` | 显示同意状态、记忆名称和数量。名称匹配时才返回一批待保存条目及待移除条目的键和署名 |
 | `archivist memory done <mark…>` | 标记已完成的项 |
 | `archivist memory skip <mark…>` | 推迟记忆工具做不了的项 |
 | `archivist memory allow --memory <name>` | 记录同意和记忆名称 |
@@ -93,10 +93,10 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 | `archivist memory none` | 记录智能体没有连接记忆 |
 | `archivist memory clear` | 记录拒绝并开始清理 |
 
-- **标记。** `pending` 中的每一项都带一个标记：保存为 `<id>@<updated>`，删除为 `<id>@removed`。`done` 和 `skip` 只接受标记。对于保存的标记，只有在条目有效且自发出以来没有变化时，`done` 才会计入。如果条目已经变化，标记会被拒绝，条目会再次出现，带着新的文本。
-- **同意之前。** 在同意不是“是”之前，“要保存”列表为空：`pending` 只报告等待条目的数量。
+- **标记。** 原样传递 `pending` 返回的 `mark`。它只适用于同一工作副本、平台和同意状态。如果确认保存的是已有变更或已弃用的旧版本，Archivist 会继续跟踪该副本，安排更新或移除。 如果外部操作完成后、执行 `done` 之前同意状态发生变化，Archivist 仍会为同一目标记下结果。较晚确认的保存仍可清理；如果已重新授权，较晚确认的移除会让有效条目重新进入待保存队列。
+- **核对名称和同意状态。** 缺少 `--memory` 或名称不匹配时，`pending` 只返回元数据。保存操作需要同意，清理键仅向匹配的记忆提供。
 - **`--retry`** 把已推迟的条目放回列表。
-- **清理。** `clear` 之后，`pending` 会在“要移除”列表中分批给出所有已发送的条目，只含键和标题。条目在 `done` 或 `skip` 之后退出记账。已发送的条目都没有了，清理就结束。被中断的清理由再次执行 `clear` 继续。
+- **清理。** 执行 `clear` 后，使用匹配的 `--memory` 调用 `pending` 获取已确认及已发出保存请求的键、署名和已知版本。即使确认丢失，智能体也能检查可能存在的副本。智能体会保留外部的更新版本，例如由另一个工作副本写入的版本。`done` 将已移除的条目移出记录。`skip` 会推迟移除并继续跟踪。再次执行 `clear` 会重试推迟的移除。
 - **技能。** 不带参数的 `memory` 转存一个批次。带 `retry` 参数时，它也处理已推迟的条目；带 `clear` 参数时，它把所有已保存的内容从记忆中移除，并走完所有批次。
 - **在 Claude Code 中**，命令 `/archivist memory` 显示同样的状态。技能的调用方式是 `/archivist:memory`。
 
@@ -106,7 +106,7 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 
 - 发送到记忆的是条目的文本：标题、内容、原因、适用范围和署名。敏感信息在写入账本时就已被遮盖。
 - 报告、指标、提示词和回答不会发送到记忆。
-- Archivist 不访问记忆，也不向它发送查询。查询由智能体在查找已有记忆项或执行 `recall` 时自己构造。
+- Archivist 不访问记忆，也不向它发送查询。查询由智能体在在转存或清理时查找已有记忆项时自己构造。
 - 在同意不是“是”之前，没有任何 `archivist memory` 命令会向智能体提供条目文本。
 
 ## Archivist 不保证的事项
@@ -115,9 +115,9 @@ Project: github.com/beetrain/archivist · Archivist gk-1 · updated 2026-10-23T1
 
 - **送达。** 如果智能体没有执行技能，条目就一直等待。`archivist memory status` 和 `archivist health` 会显示有多少。
 - **逐字不变。** 技能要求逐字保存文本并关闭事实提取模式，但执行这一点的是模型及其记忆工具。
-- **删除。** 如果记忆工具不会删除，条目会被推迟，并留在记忆中。
+- **删除。** 如果记忆工具不会删除，条目会被推迟，并留在记忆中。 清理只能检查查询时的外部记忆。已经开始的保存可能稍后完成。如果该保存的确认丢失，请在其他转存会话结束后重新检查记忆。
 - **存放位置。** 条目最终放在哪里，由智能体的记忆决定。如果智能体连接的是云端记忆，在你回答“是”之后，项目的条目会发送到这个云端。Archivist 不知道记忆把数据存在哪里，也不会去核实。
-- **分析时的读取。** curator 不读取记忆：后台分析不会与记忆中的内容比对。Claude Code 中的 `/archivist recall` 只搜索账本。Codex、OpenCode 和 Antigravity 中的 `recall` 技能会请智能体用同样的词在连接的记忆中也搜索一遍。
+- **读取。** 后台分析和 `recall` 使用 Archivist 的本地数据。`recall` 的搜索词保留在本地。
 - **反向回流。** 其他智能体在记忆中所做的修改，不会回到账本。
 
 ## 记忆后来接入或更换的情况
@@ -150,8 +150,8 @@ Archivist 的早期版本会自己连接 OpenViking 和 mem0，且只能从 Clau
 }
 ```
 
-- **`memory.enabled`**：`false` 会为所有克隆了该项目的人关闭这个项目中的转存。此时 `pending` 返回原因和空列表，在 `clear` 之后则返回原因和清理列表。没有提醒行。`allow`、`deny`、`none` 和 `clear` 命令仍然可用，以便回答问题和清理记忆。默认为 `true`：防止在你不知情时转存的是同意。
-- **`memory.project`**：键和署名中的项目名称。`auto` 取 `origin` 地址，没有 remote 时取 `local/<folder name>`。如果各个克隆的 `origin` 地址不同，请显式指定名称。
+- **`memory.enabled`**：`false` 会关闭当前工作副本中的转存。此时 `pending` 返回原因和空列表，在 `clear` 之后则返回原因和清理列表。没有提醒行。`allow`、`deny`、`none` 和 `clear` 命令仍然可用，以便回答问题和清理记忆。默认为 `true`：防止在你不知情时转存的是同意。
+- **`memory.project`** 设置键和署名中的项目名称。`auto` 取 `origin`，没有远程时使用 `local/<目录名>`。已同意使用的记忆保留原有项目名称，以便查找和移除保存的副本。更改名称时，先清理旧键下的条目，再次授权转存。
 - **`enabled: false`** 会整体关闭该项目中的 Archivist，包括向记忆的转存。
 
 ---

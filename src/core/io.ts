@@ -14,6 +14,7 @@ export interface Io {
   root: string;
   read(path: string, maxBytes?: number): Promise<string | undefined>;
   write(path: string, text: string): Promise<void>;
+  writeAtomic?(path: string, text: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   list(dir: string, kind?: "file" | "dir"): Promise<string[]>;
   entries(dir: string): Promise<{ name: string; dir: boolean }[]>;
@@ -90,5 +91,11 @@ export const withLocalIgnored = (io: Io): Io => {
       if (path.startsWith(`${PATHS.dir}/`) && path !== PATHS.gitignore) await guard();
       await io.write(path, text);
     },
+    ...(io.writeAtomic ? {
+      async writeAtomic(path: string, text: string) {
+        if (path.startsWith(`${PATHS.dir}/`) && path !== PATHS.gitignore) await guard();
+        await io.writeAtomic!(path, text);
+      },
+    } : {}),
   };
 };

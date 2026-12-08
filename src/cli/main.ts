@@ -14,10 +14,10 @@ import { validateOps, type Outcome } from "../core/validate.js";
 import { computeSignals } from "../analyzer/signals.js";
 import { readProjectSegments, transcriptDir } from "../adapters/claude/cli/transcript.js";
 import { gcRecords, gcReport, healthText, lint, recallText, statsText } from "../core/maintenance.js";
-import { loadMemoryPlatforms, memoryReminder, projectId } from "../core/memory.js";
+import { earlierMemoryStores, loadMemoryPlatforms, memoryReminder, projectId } from "../core/memory.js";
 import { BASELINE, compareText, summarize, toMetrics, type Baseline } from "../core/metrics.js";
 import { leftInMemory, memoryCommand } from "./memory.js";
-import { findRoot, memorySeed, nodeIo, originRemote, uninstall } from "./node-io.js";
+import { findRoot, nodeIo, originRemote, uninstall } from "./node-io.js";
 import { scanCommands } from "./scan.js";
 import { startPanel } from "./panel.js";
 
@@ -40,7 +40,7 @@ Usage: archivist <command> [--root <dir>]
                         retire an entry: it leaves the rules, the ledger keeps it with the reason
   recall <words>        the recorded entries that match: ask this before exploring
   memory [status]       what the agent's memory holds of this project, what waits, and the consent
-  memory pending [--json] [--retry]
+  memory pending [--memory <name>] [--json] [--retry]
                         the work for the memory skill: entries to save and to remove, twenty at a time
   memory done|skip <mark…>
                         report what was carried over, or what the memory tool cannot do
@@ -172,7 +172,7 @@ const memoryProject = async (io: Io): Promise<string> => {
 };
 
 const withReminder = async (io: Io, code: number): Promise<number> => {
-  const line = code === 0 ? await memoryReminder(io, "command", memorySeed(io.root)) : undefined;
+  const line = code === 0 ? await memoryReminder(io, "command") : undefined;
   if (line) console.log(line);
   return code;
 };
@@ -304,7 +304,7 @@ const main = async (): Promise<number> => {
     case "deprecate":
       return withReminder(io, await change(io, cmd, rest));
     case "memory": {
-      const answer = await memoryCommand(io, rest, { project: () => memoryProject(io), seed: memorySeed(io.root) });
+      const answer = await memoryCommand(io, rest, { project: () => memoryProject(io) });
       (answer.code ? console.error : console.log)(answer.text);
       return answer.code;
     }
@@ -336,6 +336,8 @@ const main = async (): Promise<number> => {
       return (await doctor(io)) ? 0 : 1;
     case "uninstall": {
       const left = leftInMemory(await loadMemoryPlatforms(io), await memoryProject(io), rest.includes("--purge"));
+      const earlier = await earlierMemoryStores(io);
+      if (earlier.length) console.log(`Earlier versions wrote entries directly to ${earlier.join(", ")}; look for this project's Archivist items there and remove them by hand.`);
       const removed = await uninstall(io.root, rest.includes("--purge"), io.target);
       for (const line of left) console.log(line);
       for (const r of removed) console.log(`  removed ${r}`);

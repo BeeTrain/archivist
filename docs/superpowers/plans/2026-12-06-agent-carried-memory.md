@@ -1,5 +1,7 @@
 # Память переносит агент: план реализации
 
+> Исходный проект. Итоговое поведение после ревью описано в руководстве [«Внешняя память»](../../ru/memory.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Archivist перестаёт подключаться к системам памяти сам: записи сохраняет агент своей памятью на любой из четырёх платформ, а Archivist ведёт учёт и выдаёт работу через CLI и навык `memory`.
@@ -810,6 +812,6 @@ git commit -m "Document agent-carried memory in three languages"
 - [ ] `npm run validate:codex && npm run validate:opencode && npm run validate:antigravity` — три строки «verified».
 - [ ] `git status --short` после сборки пуст: собранные пакеты закоммичены.
 - [ ] `git diff 9d1fffa --stat -- package.json CHANGELOG.md` пуст: версия и журнал изменений не тронуты.
-- [ ] Утечки в изменённых файлах: `git diff 9d1fffa --name-only | xargs grep -nIE "/Users/[a-z]|/private/tmp|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|@gmail\.com|sk-[A-Za-z0-9]{20}"` — пусто.
+- [ ] Перед публикацией проверить diff на личные пути, идентификаторы сеансов и секреты.
 - [ ] Сверка с разделом «Проверка» дизайна по пунктам: списки, метки, отклонение устаревшей метки, порция, переходы согласия, смена имени памяти, отложенные записи и `--retry`, запись без доказательств, очистка порциями, выключатели, строка-напоминание и строка на старте для каждого адаптера.
 - [ ] Не покрыто тестами и остаётся живой проверке пользователя: сохраняет ли агент дословно, находит ли элемент по подписи, сколько вызовов инструмента уходит на запись, одинаково ли агент называет память от сессии к сессии, доходит ли `additionalContext` из `classic.SessionStart` до агента в Claude Code.

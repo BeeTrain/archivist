@@ -99,7 +99,7 @@ Ask the agent to invoke a skill by name:
 
 | Skill | What it does |
 |---|---|
-| `archivist-recall` | search for knowledge before exploring the project; after the ledger, the agent searches for the same words in the connected memory |
+| `archivist-recall` | search for knowledge before exploring the project using the local ledger |
 | `archivist-remember` | save an exact command or a non-obvious gotcha |
 | `archivist-decide` | record an agreed decision and its reasons as an ADR |
 | `archivist-triage` | check technical proposals against the code; get the user's approval for decisions and removals |

@@ -53,7 +53,7 @@ Ask the agent to invoke a skill by name:
 |---|---|
 | `archivist-setup` | project preparation, recording commands, `doctor` and registering the project for the panel |
 | `archivist-panel` | opens the live panel in the right auxiliary pane of Antigravity |
-| `archivist-recall` | search for knowledge before exploring the project; after the ledger, the agent searches for the same words in the connected memory |
+| `archivist-recall` | search for knowledge before exploring the project using the local ledger |
 | `archivist-remember` | save an exact command or a non-obvious gotcha |
 | `archivist-decide` | record an agreed decision as an ADR |
 | `archivist-triage` | check and process proposals; get the user's approval for decisions and removals |

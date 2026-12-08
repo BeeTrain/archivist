@@ -45,7 +45,13 @@ var withLocalIgnored = (io) => {
     async write(path, text) {
       if (path.startsWith(`${PATHS.dir}/`) && path !== PATHS.gitignore) await guard();
       await io.write(path, text);
-    }
+    },
+    ...io.writeAtomic ? {
+      async writeAtomic(path, text) {
+        if (path.startsWith(`${PATHS.dir}/`) && path !== PATHS.gitignore) await guard();
+        await io.writeAtomic(path, text);
+      }
+    } : {}
   };
 };
 
@@ -94,9 +100,285 @@ var loadConfig = async (io) => {
 };
 
 // src/cli/node-io.ts
-import { existsSync, realpathSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+var nodeIo = (root, target = "claude") => withLocalIgnored({ ...rawNodeIo(root), target });
+var rawNodeIo = (root) => ({
+  root,
+  async read(p, maxBytes) {
+    try {
+      const file = join(root, p);
+      if (maxBytes !== void 0) {
+        const info = await lstat(file);
+        if (!info.isFile() || info.size > maxBytes) return void 0;
+      }
+      return await readFile(file, "utf8");
+    } catch {
+      return void 0;
+    }
+  },
+  async write(p, text) {
+    await mkdir(dirname(join(root, p)), { recursive: true });
+    await writeFile(join(root, p), text);
+  },
+  async writeAtomic(p, text) {
+    const file = join(root, p);
+    const staged = `${file}.${randomUUID()}.tmp`;
+    await mkdir(dirname(file), { recursive: true });
+    try {
+      await writeFile(staged, text, { flag: "wx", mode: 384 });
+      await rename(staged, file);
+    } finally {
+      await rm(staged, { force: true }).catch(() => void 0);
+    }
+  },
+  async exists(p) {
+    return existsSync(join(root, p));
+  },
+  async list(dir, kind) {
+    try {
+      const path = join(root, dir);
+      if (!kind) return await readdir(path);
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+  },
+  async entries(dir) {
+    try {
+      const entries = await readdir(join(root, dir), { withFileTypes: true });
+      return entries.filter((entry) => entry.isFile() || entry.isDirectory()).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
+    } catch {
+      return [];
+    }
+  },
+  async remove(p) {
+    await rm(join(root, p), { force: true });
+  },
+  async removeEmptyDir(p) {
+    await rmdir(join(root, p)).catch(() => void 0);
+  },
+  mutex: {
+    async claim(p) {
+      await mkdir(dirname(join(root, p)), { recursive: true });
+      try {
+        await mkdir(join(root, p));
+        return true;
+      } catch (err) {
+        if (err.code === "EEXIST") return false;
+        throw err;
+      }
+    },
+    async age(p) {
+      try {
+        return Date.now() - (await stat(join(root, p))).mtimeMs;
+      } catch {
+        return void 0;
+      }
+    },
+    async release(p) {
+      await rmdir(join(root, p)).catch(() => void 0);
+    },
+    sleep: (ms) => new Promise((resolve4) => setTimeout(resolve4, ms))
+  }
+});
+var findRoot = (start) => {
+  let dir = resolve(start);
+  for (; ; ) {
+    if (existsSync(join(dir, ".git")) || existsSync(join(dir, ".archivist"))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return resolve(start);
+    dir = up;
+  }
+};
+
+// src/adapters/antigravity/queue.ts
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir as mkdir2, readFile as readFile2, rename as rename2, utimes } from "node:fs/promises";
+import { join as join3 } from "node:path";
+
+// src/core/text.ts
+var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
+var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
+var jaccard = (a, b) => {
+  const A = new Set(tokens(a));
+  const B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size + B.size - inter);
+};
+var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
+var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
+var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
+var stemSet = (s) => new Set(searchTokens(s));
+var stemSimilarity = (a, b) => {
+  const A = stemSet(a);
+  const B = stemSet(b);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
+};
+var coverage = (text, source) => {
+  const A = stemSet(text);
+  const B = stemSet(source);
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size || 1);
+};
+var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
+var ticketRef = (s) => {
+  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
+  return void 0;
+};
+var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
+var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
+  const docTokens = docs.map(searchTokens);
+  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+  const q = [...new Set(searchTokens(query))];
+  return docTokens.map((d, index) => {
+    const tf = /* @__PURE__ */ new Map();
+    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score = 0;
+    for (const t of q) {
+      const f = tf.get(t);
+      if (!f) continue;
+      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
+      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
+    }
+    return { index, score };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
+};
+var globToRegExp = (glob) => {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        re += ".*";
+        i++;
+        if (glob[i + 1] === "/") i++;
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+};
+
+// src/core/privacy.ts
+var MASK = "[redacted]";
+var SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
+];
+var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
+var redact = (text) => {
+  let count = 0;
+  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
+    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
+    count++;
+    return `${name}${sep}${q}${MASK}${q}`;
+  });
+  for (const re of SECRETS) {
+    out = out.replace(re, (m) => {
+      count++;
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
+    });
+  }
+  return { text: out, count };
+};
+var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
+
+// src/core/capture.ts
+var mentionsExcluded = (line, excluded, root) => {
+  const excludedPath = (value) => {
+    const path = (root ? relPath(root, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
+    return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
+  };
+  if (!excluded.length || !line) return false;
+  if (excludedPath(line.trim())) return true;
+  for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
+    if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
+  }
+  return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
+};
+var safeText = (value, excluded, root, max = 6e3) => {
+  if (typeof value !== "string") return "";
+  const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
+  return redact(lines.join("\n")).text.slice(0, max);
+};
+
+// src/core/docs.ts
+var PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
+var DOCS_DIR = "docs";
+var SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
+var DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
+var isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
+var byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+var readOrSkip = (io, path) => io.read(path, DOCS_LIMITS.fileChars * 3).catch(() => void 0);
+var README_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
+var readProjectDocs = async (io, excluded) => {
+  const out = [];
+  let total = 0;
+  const priority = /* @__PURE__ */ new Set();
+  for (const path of PROJECT_DOCS) {
+    if (isExcluded(path, excluded)) continue;
+    const text = (await readOrSkip(io, path))?.slice(0, Math.min(DOCS_LIMITS.fileChars, DOCS_LIMITS.totalChars - total));
+    if (!text) continue;
+    out.push(text);
+    total += text.length;
+    if (path === "README.md") {
+      for (const match of text.matchAll(README_LINK)) {
+        const guide = match[1];
+        priority.add(guide);
+        priority.add(guide.slice(0, guide.lastIndexOf("/")));
+      }
+    }
+    if (total >= DOCS_LIMITS.totalChars) return out;
+  }
+  if (!(await io.list("", "dir").catch(() => [])).includes(DOCS_DIR)) return out;
+  const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
+  const folders = [{ dir: DOCS_DIR, depth: 1 }];
+  let listings = 0;
+  let reads = 0;
+  for (let next = folders.shift(); next; next = folders.shift()) {
+    if (isExcluded(next.dir, wholeFolders)) continue;
+    if (listings++ >= DOCS_LIMITS.listings) break;
+    const dir = next.dir;
+    const entries = (await io.entries(dir).catch(() => [])).sort(
+      (a, b) => Number(priority.has(joinPath(dir, b.name))) - Number(priority.has(joinPath(dir, a.name))) || byName(a, b)
+    );
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const path = joinPath(next.dir, entry.name);
+      if (entry.dir) {
+        if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
+        continue;
+      }
+      if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
+      if (reads++ >= DOCS_LIMITS.reads) return out;
+      const text = await readOrSkip(io, path);
+      if (!text || text.length > DOCS_LIMITS.fileChars) continue;
+      if (total + text.length > DOCS_LIMITS.totalChars) return out;
+      out.push(text);
+      total += text.length;
+    }
+  }
+  return out;
+};
 
 // src/core/ledger.ts
 var parseLedger = (text) => {
@@ -178,76 +460,6 @@ var withLock = async (io, fn, waitMs = WAIT_MS) => {
   } finally {
     await m.release(LOCK);
   }
-};
-
-// src/core/text.ts
-var normalize = (s) => s.toLowerCase().replace(/[`*_~"'«»“”()[\]{}<>]/g, " ").replace(/[^\p{L}\p{N}./:@+-]+/gu, " ").trim();
-var tokens = (s) => normalize(s).split(/\s+/).filter((t) => t.length > 1);
-var jaccard = (a, b) => {
-  const A = new Set(tokens(a));
-  const B = new Set(tokens(b));
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size + B.size - inter);
-};
-var slug = (s, max = 48) => normalize(s).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "") || "entry";
-var truncate = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
-var searchTokens = (s) => tokens(s).flatMap((t) => t.split(/[-./:@+]+/)).filter((t) => t.length > 1).map((t) => t.slice(0, 5));
-var stemSet = (s) => new Set(searchTokens(s));
-var stemSimilarity = (a, b) => {
-  const A = stemSet(a);
-  const B = stemSet(b);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return { jaccard: inter / (A.size + B.size - inter || 1), overlap: inter / (Math.min(A.size, B.size) || 1) };
-};
-var coverage = (text, source) => {
-  const A = stemSet(text);
-  const B = stemSet(source);
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size || 1);
-};
-var NOT_TICKETS = /^(UTF|UCS|ISO|SHA|MD|RFC|HTTP|TLS|SSL|IPV|IEEE|ECMA|ES|X|BASE|AES|RSA|CRC|PEP|JSR|KB|MB|GB)$/;
-var ticketRef = (s) => {
-  for (const m of s.matchAll(/(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,14})-(\d{2,})(?!\d)/g)) if (!NOT_TICKETS.test(m[1])) return `${m[1]}-${m[2]}`;
-  return void 0;
-};
-var firstCode = (s) => s.match(/`([^`]+)`/)?.[1]?.replace(/\s+/g, " ").trim();
-var bm25 = (docs, query, k1 = 1.2, b = 0.75) => {
-  const docTokens = docs.map(searchTokens);
-  const avg = docTokens.reduce((s, d) => s + d.length, 0) / Math.max(docTokens.length, 1);
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docTokens) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
-  const q = [...new Set(searchTokens(query))];
-  return docTokens.map((d, index) => {
-    const tf = /* @__PURE__ */ new Map();
-    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
-    let score = 0;
-    for (const t of q) {
-      const f = tf.get(t);
-      if (!f) continue;
-      const idf = Math.log(1 + (docs.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
-      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / (avg || 1)));
-    }
-    return { index, score };
-  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
-};
-var globToRegExp = (glob) => {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i++;
-        if (glob[i + 1] === "/") i++;
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`);
 };
 
 // src/core/usage.ts
@@ -493,202 +705,6 @@ var renderAll = async (io, entries, config) => {
   const stale = await findStale(io, entries);
   const views = renderViews(entries, config, stale, await loadUsage(io), io.target);
   return { written: await writeViews(io, views), removed: await pruneViews(io, views), stale };
-};
-
-// src/cli/node-io.ts
-var nodeIo = (root, target = "claude") => withLocalIgnored({ ...rawNodeIo(root), target });
-var rawNodeIo = (root) => ({
-  root,
-  async read(p, maxBytes) {
-    try {
-      const file = join(root, p);
-      if (maxBytes !== void 0) {
-        const info = await lstat(file);
-        if (!info.isFile() || info.size > maxBytes) return void 0;
-      }
-      return await readFile(file, "utf8");
-    } catch {
-      return void 0;
-    }
-  },
-  async write(p, text) {
-    await mkdir(dirname(join(root, p)), { recursive: true });
-    await writeFile(join(root, p), text);
-  },
-  async exists(p) {
-    return existsSync(join(root, p));
-  },
-  async list(dir, kind) {
-    try {
-      const path = join(root, dir);
-      if (!kind) return await readdir(path);
-      const entries = await readdir(path, { withFileTypes: true });
-      return entries.filter((entry) => kind === "file" ? entry.isFile() : entry.isDirectory()).map((entry) => entry.name);
-    } catch {
-      return [];
-    }
-  },
-  async entries(dir) {
-    try {
-      const entries = await readdir(join(root, dir), { withFileTypes: true });
-      return entries.filter((entry) => entry.isFile() || entry.isDirectory()).map((entry) => ({ name: entry.name, dir: entry.isDirectory() }));
-    } catch {
-      return [];
-    }
-  },
-  async remove(p) {
-    await rm(join(root, p), { force: true });
-  },
-  async removeEmptyDir(p) {
-    await rmdir(join(root, p)).catch(() => void 0);
-  },
-  mutex: {
-    async claim(p) {
-      await mkdir(dirname(join(root, p)), { recursive: true });
-      try {
-        await mkdir(join(root, p));
-        return true;
-      } catch (err) {
-        if (err.code === "EEXIST") return false;
-        throw err;
-      }
-    },
-    async age(p) {
-      try {
-        return Date.now() - (await stat(join(root, p))).mtimeMs;
-      } catch {
-        return void 0;
-      }
-    },
-    async release(p) {
-      await rmdir(join(root, p)).catch(() => void 0);
-    },
-    sleep: (ms) => new Promise((resolve4) => setTimeout(resolve4, ms))
-  }
-});
-var findRoot = (start) => {
-  let dir = resolve(start);
-  for (; ; ) {
-    if (existsSync(join(dir, ".git")) || existsSync(join(dir, ".archivist"))) return dir;
-    const up = dirname(dir);
-    if (up === dir) return resolve(start);
-    dir = up;
-  }
-};
-
-// src/adapters/antigravity/queue.ts
-import { createHash, randomBytes } from "node:crypto";
-import { mkdir as mkdir2, readFile as readFile2, rename, utimes } from "node:fs/promises";
-import { join as join3 } from "node:path";
-
-// src/core/privacy.ts
-var MASK = "[redacted]";
-var SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi
-];
-var ASSIGNMENT = /\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*)(\s*[:=]\s*)(["']?)([^\s"'`]{6,})\3/gi;
-var redact = (text) => {
-  let count = 0;
-  let out = text.replace(ASSIGNMENT, (_m, name, sep, q, value) => {
-    if (/^(\$\{?|process\.env|string|number|boolean|undefined|null|<)/.test(value)) return `${name}${sep}${q}${value}${q}`;
-    count++;
-    return `${name}${sep}${q}${MASK}${q}`;
-  });
-  for (const re of SECRETS) {
-    out = out.replace(re, (m) => {
-      count++;
-      return /^[a-z][a-z0-9+.-]*:\/\//i.test(m) ? `${m.split("://")[0]}://${MASK}@` : MASK;
-    });
-  }
-  return { text: out, count };
-};
-var isExcluded = (path, globs) => globs.some((g) => globToRegExp(g).test(path));
-
-// src/core/capture.ts
-var mentionsExcluded = (line, excluded, root) => {
-  const excludedPath = (value) => {
-    const path = (root ? relPath(root, value) : value).replace(/^\.\//, "").replace(/[:.!?]+$/, "");
-    return Boolean(path && (isExcluded(path, excluded) || isExcluded(path + "/", excluded)));
-  };
-  if (!excluded.length || !line) return false;
-  if (excludedPath(line.trim())) return true;
-  for (const match of line.matchAll(/"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60/g)) {
-    if (excludedPath(match[1] ?? match[2] ?? match[3] ?? "")) return true;
-  }
-  return line.split(/[\s\x60"'<>()[\]{},;=]+/).some(excludedPath);
-};
-var safeText = (value, excluded, root, max = 6e3) => {
-  if (typeof value !== "string") return "";
-  const lines = value.slice(0, 6e4).split("\n").filter((line) => !mentionsExcluded(line, excluded, root));
-  return redact(lines.join("\n")).text.slice(0, max);
-};
-
-// src/core/docs.ts
-var PROJECT_DOCS = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md", "CLAUDE.local.md"];
-var DOCS_DIR = "docs";
-var SKIPPED_DOC_DIRS = ["node_modules", "vendor", "build", "_build", "dist", "_site"];
-var DOCS_LIMITS = { fileChars: 1e5, totalChars: 3e5, depth: 6, listings: 200, reads: 500 };
-var isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
-var byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-var readOrSkip = (io, path) => io.read(path, DOCS_LIMITS.fileChars * 3).catch(() => void 0);
-var README_LINK = /\]\((?:\.\/)?(docs\/(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*\/)?[\p{L}\p{N}][\p{L}\p{N}_.-]*\.md)(?:#[^\s)]*)?\)/gu;
-var readProjectDocs = async (io, excluded) => {
-  const out = [];
-  let total = 0;
-  const priority = /* @__PURE__ */ new Set();
-  for (const path of PROJECT_DOCS) {
-    if (isExcluded(path, excluded)) continue;
-    const text = (await readOrSkip(io, path))?.slice(0, Math.min(DOCS_LIMITS.fileChars, DOCS_LIMITS.totalChars - total));
-    if (!text) continue;
-    out.push(text);
-    total += text.length;
-    if (path === "README.md") {
-      for (const match of text.matchAll(README_LINK)) {
-        const guide = match[1];
-        priority.add(guide);
-        priority.add(guide.slice(0, guide.lastIndexOf("/")));
-      }
-    }
-    if (total >= DOCS_LIMITS.totalChars) return out;
-  }
-  if (!(await io.list("", "dir").catch(() => [])).includes(DOCS_DIR)) return out;
-  const wholeFolders = excluded.filter((glob) => glob.endsWith("/**")).map((glob) => glob.slice(0, -3));
-  const folders = [{ dir: DOCS_DIR, depth: 1 }];
-  let listings = 0;
-  let reads = 0;
-  for (let next = folders.shift(); next; next = folders.shift()) {
-    if (isExcluded(next.dir, wholeFolders)) continue;
-    if (listings++ >= DOCS_LIMITS.listings) break;
-    const dir = next.dir;
-    const entries = (await io.entries(dir).catch(() => [])).sort(
-      (a, b) => Number(priority.has(joinPath(dir, b.name))) - Number(priority.has(joinPath(dir, a.name))) || byName(a, b)
-    );
-    for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
-      const path = joinPath(next.dir, entry.name);
-      if (entry.dir) {
-        if (next.depth < DOCS_LIMITS.depth && !SKIPPED_DOC_DIRS.includes(entry.name.toLowerCase())) folders.push({ dir: path, depth: next.depth + 1 });
-        continue;
-      }
-      if (!isMarkdown(entry.name) || isExcluded(path, excluded)) continue;
-      if (reads++ >= DOCS_LIMITS.reads) return out;
-      const text = await readOrSkip(io, path);
-      if (!text || text.length > DOCS_LIMITS.fileChars) continue;
-      if (total + text.length > DOCS_LIMITS.totalChars) return out;
-      out.push(text);
-      total += text.length;
-    }
-  }
-  return out;
 };
 
 // src/core/types.ts
@@ -1708,7 +1724,7 @@ var readTask = async (io, session) => {
 var atomic = async (io, path, value) => {
   const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   await io.write(tmp, JSON.stringify(value) + "\n");
-  await rename(join3(io.root, tmp), join3(io.root, path));
+  await rename2(join3(io.root, tmp), join3(io.root, path));
 };
 var analysisStatus = async (io) => {
   const config = await loadConfig(io);
@@ -1850,7 +1866,7 @@ var runWorker = async (root, llm, opts) => {
 
 // src/adapters/antigravity/registry.ts
 import { existsSync as existsSync3 } from "node:fs";
-import { mkdir as mkdir3, readFile as readFile3, rename as rename2, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir3, readFile as readFile3, rename as rename3, writeFile as writeFile3 } from "node:fs/promises";
 import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join4, resolve as resolve2 } from "node:path";
@@ -1879,7 +1895,7 @@ var writeRegistry = async (reg) => {
   await mkdir3(dirname2(path), { recursive: true });
   const tmp = `${path}.${randomBytes2(6).toString("hex")}.tmp`;
   await writeFile3(tmp, JSON.stringify(reg, null, 2) + "\n", { mode: 384 });
-  await rename2(tmp, path);
+  await rename3(tmp, path);
 };
 var registerWorkspace = async (root, conversationId) => {
   const abs = resolve2(root);

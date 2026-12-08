@@ -15,7 +15,7 @@ import { isExcluded, redact } from '../../../core/privacy.js'
 import { applyProposals, deprecateEntry, describeOp, editEntry, editFromOptions, listProposals, pick, reviewText, skipProposals } from '../../../core/review.js'
 import { parseOptions, splitArgs } from '../../../core/args.js'
 import { healthText, recallText, statsText } from '../../../core/maintenance.js'
-import { MEMORY_STATE, loadMemoryState, mainCheckout, memoryCounts, memoryOff, memoryReminder, memoryStatusText, projectId, type MemorySeed } from '../../../core/memory.js'
+import { loadMemoryState, memoryCounts, memoryOff, memoryReminder, memoryStatusText, projectId } from '../../../core/memory.js'
 import { findStale } from '../../../core/render.js'
 import { logKey, withLine } from '../../../core/log.js'
 import { countsText, shouldRecount, type StatusKind } from '../../../core/status.js'
@@ -225,31 +225,8 @@ async function memoryProject($: any, base: string, config: Config): Promise<stri
   return config.memory.project !== 'auto' ? config.memory.project : projectId(await gitOutput($, base, ['remote', 'get-url', 'origin']), base)
 }
 
-const withoutTrailingSlash = (path: string): string => path.replace(/\/+$/, '')
-
-const seedFiles = new Map<string, Promise<string | undefined>>()
-
-async function seedFile($: any, base: string): Promise<string | undefined> {
-  const top = await gitOutput($, base, ['rev-parse', '--show-toplevel'])
-  const main = mainCheckout(await gitOutput($, base, ['worktree', 'list', '--porcelain']))
-  if (!top || !main || withoutTrailingSlash(top) !== withoutTrailingSlash(base) || withoutTrailingSlash(main) === withoutTrailingSlash(top)) return undefined
-  return joinPath(main, MEMORY_STATE)
-}
-
-function modSeed($: any, base: string): MemorySeed {
-  return async () => {
-    if (!seedFiles.has(base)) seedFiles.set(base, seedFile($, base))
-    const file = await seedFiles.get(base)
-    try {
-      return file && (await $.fs.exists(file)) ? await $.fs.read(file) : undefined
-    } catch {
-      return undefined
-    }
-  }
-}
-
-async function waitingForMemory($: any, io: Io, entries: Map<string, Entry>): Promise<number> {
-  const memory = await loadMemoryState(io, modSeed($, io.root))
+async function waitingForMemory(io: Io, entries: Map<string, Entry>): Promise<number> {
+  const memory = await loadMemoryState(io)
   if (memory.consent !== 'yes' || memoryOff(await loadConfig(io))) return 0
   const counts = memoryCounts(entries, await findStale(io, entries), memory)
   return counts.save + counts.remove
@@ -259,7 +236,7 @@ async function refreshStatus($: any, io: Io): Promise<void> {
   const state = await loadState(io)
   const n = activeEntries(state.entries).length
   const queued = (await listProposals(io)).length
-  showStatus($, countsText(n, queued, await waitingForMemory($, io, state.entries)), 'counts')
+  showStatus($, countsText(n, queued, await waitingForMemory(io, state.entries)), 'counts')
 }
 
 /** Runs the pipeline over one finished task. `current` = it belongs to this live session (messages and fork available). */
@@ -392,7 +369,7 @@ export function register(on: On): void {
   on('classic.SessionStart', async ($, e, next) => {
     const r = await next(e)
     const base = root || (await $.session.root())
-    const line = await memoryReminder(makeIo($, base), 'start', modSeed($, base))
+    const line = await memoryReminder(makeIo($, base), 'start')
     return line ? { ...r, additionalContext: [...(r.additionalContext ?? []), line] } : r
   }).catch(($, e, next) => next(e))
 
@@ -507,7 +484,7 @@ export function register(on: On): void {
       return { text: r.ok ? `${verb === 'edit' ? 'Updated' : 'Retired'} \`${r.entry.id}\`: ${r.entry.title}` : `Not changed: ${r.reason}` }
     }
     if (verb === 'memory') {
-      const status = await memoryStatusText({ io, project: await memoryProject($, root, cfg), seed: modSeed($, root) })
+      const status = await memoryStatusText({ io, project: await memoryProject($, root, cfg) })
       return { text: `${status}\nCarrying entries to memory is the agent's job: run the archivist:memory skill.` }
     }
     if (verb === 'stats') return { text: await statsText(io, (await loadState(io)).entries) }
